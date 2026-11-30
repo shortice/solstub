@@ -53,18 +53,6 @@ struct PendingComments {
 }
 
 impl PendingComments {
-    fn take(&mut self) -> String {
-        let mut out = Vec::new();
-        for line in self.lines.drain(..) {
-            let text = line.trim().trim_start_matches("///").trim_start();
-            if text.starts_with('@') || text.is_empty() {
-                continue;
-            }
-            out.push(text.to_owned());
-        }
-        out.join("\n")
-    }
-
     fn take_fun(&mut self, _fallback_name: &str) -> FunMeta {
         let mut meta = FunMeta { result: "any".into(), ..FunMeta::default() };
         let mut doc = Vec::new();
@@ -134,6 +122,25 @@ fn line_doc(text: &str) -> Option<String> {
     } else {
         None
     }
+}
+
+fn bracket_keys(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(open) = rest.find('[') {
+        let after = rest[open + 1..].trim_start();
+        if let Some(q) = after.chars().next() {
+            if q == '"' || q == '\'' {
+                if let Some(end) = after[1..].find(q) {
+                    out.push(after[1..1 + end].to_owned());
+                    rest = &after[1 + end + 1..];
+                    continue;
+                }
+            }
+        }
+        break;
+    }
+    out
 }
 
 fn quoted_after(text: &str, marker: &str) -> Option<String> {
@@ -377,7 +384,8 @@ pub fn parse_source(source: &str) -> Result<Api> {
                     let key = expect_key.take().unwrap();
                     let full = format!("{}.{}", name, key);
                     let is_method = arg.contains("&") && arg.contains("::")
-                        && !arg.contains("&Counter::value");
+                        && (arg.contains("(") || arg.contains("function") || arg.contains("lambda")
+                            || arg.contains("+") || arg.contains("[]") || arg.contains("{"));
                     if is_method {
                         let fm = if let Some(comments) = member_meta.remove(&key) {
                             FunMeta::from_lines(&comments)
@@ -415,36 +423,35 @@ pub fn parse_source(source: &str) -> Result<Api> {
             pending = PendingComments::default();
             continue;
         }
-        // state["X"] = value;
+        // table["X"] = value; table may be `state`, `lua`, or a nested sol table.
         if let Some(eq) = trimmed.find('=') {
             let left = trimmed[..eq].trim();
-            if left.starts_with("state[\"") || left.starts_with("lua[\"") {
-                if let Some(name) = quoted_after(left, "[") {
+            if left.contains("[\"") || left.contains("[\'") {
+                let keys = bracket_keys(left);
+                if let Some(name) = keys.first().cloned() {
                     let value = trimmed[eq + 1..].trim().trim_end_matches(';').trim();
-                    let meta = pending.take_field(&name, &guess_type(value));
-                    constants.push(Constant {
-                        name,
-                        ty: meta.ty,
-                        value: constant_value(value),
-                        doc: meta.doc,
-                    });
-                    pending = PendingComments::default();
-                    continue;
-                }
-            }
-        }
-        // Nested table: table["key"] = value
-        if let Some(eq) = trimmed.find('=') {
-            let left = trimmed[..eq].trim();
-            if left.contains("[\"") {
-                if let Some(name) = quoted_after(left, "[") {
-                    let value = trimmed[eq + 1..].trim().trim_end_matches(';').trim();
-                    constants.push(Constant {
-                        name,
-                        ty: guess_type(value),
-                        value: constant_value(value),
-                        doc: pending.take(),
-                    });
+                    let full_name = if keys.len() > 1 {
+                        keys.join(".")
+                    } else {
+                        name
+                    };
+                    let fallback_ty = if value.contains("create_table") {
+                        "table".to_owned()
+                    } else {
+                        guess_type(value)
+                    };
+                    let meta = pending.take_field(&full_name, &fallback_ty);
+                    // A bare `lua.create_table()` is just the container for
+                    // later `lua["Table"]["key"]` assignments; emit only the
+                    // leaf constants so the generator creates the table once.
+                    if !value.contains("create_table") {
+                        constants.push(Constant {
+                            name: full_name,
+                            ty: meta.ty,
+                            value: constant_value(value),
+                            doc: meta.doc,
+                        });
+                    }
                     pending = PendingComments::default();
                     continue;
                 }
@@ -531,6 +538,9 @@ fn constant_value(value: &str) -> String {
     if v == "true" || v == "false" || v.parse::<f64>().is_ok() {
         return v.to_owned();
     }
+    if v.contains("create_table") {
+        return "{}".into();
+    }
     "nil".into()
 }
 
@@ -572,3 +582,24 @@ mod tests {
     }
 }
 
+
+#[cfg(test)]
+mod realistic_tests {
+    use super::*;
+
+    #[test]
+    fn ignores_non_api_code_and_parses_registration_inside_function() {
+        let src = include_str!("../examples/realistic_host.cpp");
+        let api = parse_source(src).unwrap();
+        let names: Vec<&str> = api.functions.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, vec!["log", "clamp"]);
+        assert_eq!(api.types.len(), 1);
+        assert_eq!(api.types[0].name, "Config");
+        assert_eq!(api.types[0].fields.len(), 2);
+        assert!(api.types[0].fields.iter().all(|f| !f.read_only));
+        let constants: Vec<&str> = api.constants.iter().map(|c| c.name.as_str()).collect();
+        assert!(constants.contains(&"VERSION"));
+        assert!(constants.contains(&"DEFAULTS.width"));
+        assert!(constants.contains(&"DEFAULTS.height"));
+    }
+}
