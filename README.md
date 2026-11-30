@@ -128,3 +128,18 @@ The full generated stub is in `examples/plain_sol2_api.lua`.
 See `examples/no_type_comments.cpp` and `examples/no_type_comments.lua` for a
 version with descriptive comments only and no explicit type tags.
 
+
+## Multiple C++ files and headers
+
+Pass several files or a directory. The parser reads definitions from all files
+first, then resolves registrations wherever they occur.
+
+```bash
+solstub from-cpp include src examples/multi_file_multi.lua --module app
+```
+
+`include/widget.hpp` defines `Widget`, `src/helpers.cpp` defines free functions
+that take `const Widget&`, and `src/host.cpp` registers the type and functions.
+The generated stub resolves `Widget` correctly even though the type is
+registered in a different file than its definition.
+

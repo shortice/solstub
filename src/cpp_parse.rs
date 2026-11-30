@@ -256,10 +256,49 @@ fn code_lines(source: &str) -> Vec<String> {
     out
 }
 
+/// Parse one or more C++ files (or directories) as a single API source.
+pub fn parse_cpp_files(paths: &[std::path::PathBuf]) -> Result<Api> {
+    let mut files: Vec<std::path::PathBuf> = Vec::new();
+    for path in paths {
+        if path.is_dir() {
+            collect_cpp_files(path, &mut files)?;
+        } else {
+            files.push(path.clone());
+        }
+    }
+    files.sort();
+    files.dedup();
+    let mut combined = String::new();
+    for file in files {
+        let text = std::fs::read_to_string(&file)
+            .with_context(|| format!("reading {}", file.display()))?;
+        combined.push_str("// --- solstub source boundary ---\n");
+        combined.push_str(&text);
+        if !combined.ends_with('\n') { combined.push('\n'); }
+    }
+    parse_source(&combined)
+}
+
+fn collect_cpp_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) -> Result<()> {
+    let exts = ["hpp", "hxx", "hh", "h", "cpp", "cc", "cxx"];
+    for entry in std::fs::read_dir(dir)
+        .with_context(|| format!("reading directory {}", dir.display()))?
+    {
+        let entry = entry?;
+        let path = entry.path();
+        if path.is_dir() {
+            collect_cpp_files(&path, out)?;
+        } else if path.extension().and_then(|e| e.to_str())
+            .is_some_and(|e| exts.contains(&e))
+        {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
 pub fn parse_cpp(path: &Path) -> Result<Api> {
-    let source = std::fs::read_to_string(path)
-        .with_context(|| format!("reading {}", path.display()))?;
-    parse_source(&source)
+    parse_cpp_files(&[path.to_path_buf()])
 }
 
 pub fn parse_source(source: &str) -> Result<Api> {
@@ -275,6 +314,10 @@ pub fn parse_source(source: &str) -> Result<Api> {
     let mut block_comment = false;
     for (idx, line) in lines.iter().enumerate() {
         let trimmed = line.trim();
+        if trimmed.contains("solstub source boundary") {
+            pending = PendingComments::default();
+            continue;
+        }
         if block_comment {
             if trimmed.contains("*/") {
                 let before = trimmed.split("*/").next().unwrap_or("").trim();
@@ -645,5 +688,26 @@ mod no_type_comment_tests {
         assert_eq!(counter.fields[0].ty, "int");
         assert_eq!(counter.methods[0].params[0].name, "n");
         assert_eq!(counter.methods[0].params[0].ty, "int");
+    }
+}
+
+#[cfg(test)]
+mod multi_file_tests {
+    use super::*;
+
+    #[test]
+    fn resolves_types_across_files() {
+        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("examples/multi_file");
+        let inputs = vec![base.clone()];
+        let api = parse_cpp_files(&inputs).unwrap();
+        let widget = api.types.iter().find(|t| t.name == "Widget").unwrap();
+        assert_eq!(widget.fields[0].ty, "std::string");
+        assert_eq!(widget.fields[1].ty, "int");
+        let describe = api.functions.iter().find(|f| f.name == "describe_widget").unwrap();
+        assert_eq!(describe.params[0].ty, "Widget");
+        assert_eq!(describe.result, "std::string");
+        let make = api.functions.iter().find(|f| f.name == "make_widget").unwrap();
+        assert_eq!(make.result, "Widget");
     }
 }

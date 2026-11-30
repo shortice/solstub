@@ -151,7 +151,12 @@ fn parse_params(text: &str) -> Vec<(String, String)> {
         if p.is_empty() || p == "void" { return None; }
         if p.starts_with("sol::") && p.contains("state") { return None; }
         let (ty, name) = if let Some((a, b)) = p.rsplit_once(|c: char| c.is_whitespace()) {
-            (a.trim().to_owned(), b.trim().trim_start_matches('&').to_owned())
+            let mut ty = a.trim().to_owned();
+            if let Some(rest) = ty.strip_prefix("const ") { ty = rest.trim().to_owned(); }
+            while ty.ends_with('&') || ty.ends_with(" const") {
+                ty = ty.trim_end_matches('&').trim_end_matches(" const").trim().to_owned();
+            }
+            (ty, b.trim().trim_start_matches('&').to_owned())
         } else {
             ("any".into(), p.to_owned())
         };

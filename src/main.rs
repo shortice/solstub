@@ -35,8 +35,9 @@ enum Command {
     /// Generate .lua stubs directly from a plain C++ sol2 registration file.
     /// No solstub header, Options or describe() call is needed in the C++ file.
     FromCpp {
-        /// C++ source file containing sol2 registrations.
-        input: PathBuf,
+        /// C++ source files, directories or glob-like paths containing sol2 registrations.
+        #[arg(required = true, num_args = 1..)]
+        input: Vec<PathBuf>,
         /// Destination .lua file.
         output: PathBuf,
         /// Module name used in `---@meta <name>`.
@@ -73,8 +74,8 @@ fn main() -> Result<()> {
             println!("wrote {} ({} bytes)", output.display(), lua.len());
         }
         Command::FromCpp { input, output, module, types_only } => {
-            let mut api = cpp_parse::parse_cpp(&input)
-                .with_context(|| format!("parsing {}", input.display()))?;
+            let mut api = cpp_parse::parse_cpp_files(&input)
+                .with_context(|| format!("parsing inputs: {:?}", input))?;
             if let Some(m) = module {
                 api.module = m;
             }
