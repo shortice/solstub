@@ -1,0 +1,18 @@
+{
+  "module": "edge.case",
+  "functions": [
+    {"name":"weird name-with-dashes","params":[{"name":"1bad","type":"std::vector<std::optional<int>>","optional":false},{"name":"ok","type":"const std::map<std::string, std::vector<double>>&","optional":true}],"result":"void","doc":"line \"quoted\"\n[[long]]"},
+    {"name":"weird name-with-dashes","params":[],"result":"std::optional<std::shared_ptr<Widget>>","doc":"overload"},
+    {"name":"nested.call","params":[{"name":"cb","type":"sol::function","optional":false}],"result":"sol::function","doc":""},
+    {"name":"colon:name","params":[{"name":"self","type":"any","optional":false}],"result":"nil","doc":""}
+  ],
+  "types": [
+    {"name":" Evil Type","doc":"type\n\nmulti","fields":[{"name":"x y","type":"int","read_only":true,"is_static":true,"doc":"field \"x\""},{"name":"cb","type":"sol::function","read_only":false,"is_static":false,"doc":""}],"methods":[{"name":"bad.method","params":[{"name":"a","type":"any","optional":false}],"result":"std::optional<bool>","doc":"method doc"}],"constructors":[],"has_constructor":true},
+    {"name":"Weird","fields":[],"methods":[],"constructors":[],"has_constructor":false}
+  ],
+  "constants": [
+    {"name":"QUOTE","type":"std::string","value":"\"a\\\"b\"","doc":"quote doc"},
+    {"name":"A.B.C","type":"std::optional<int>","value":"nil","doc":""},
+    {"name":"0BAD","type":"int","value":"1","doc":""}
+  ]
+}

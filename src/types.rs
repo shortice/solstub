@@ -156,10 +156,15 @@ fn strip_template_pair<'a>(s: &'a str, prefix: &str) -> Option<(&'a str, &'a str
     None
 }
 
+#[allow(dead_code)]
 pub fn render_param(name: &str, cpp_type: &str, optional: bool) -> String {
+    render_param_ex(name, cpp_type, optional, false)
+}
+
+pub fn render_param_ex(name: &str, cpp_type: &str, optional: bool, required: bool) -> String {
     let ty = map_cpp(cpp_type);
     let safe = if is_identifier(name) { name.to_owned() } else { "arg".to_owned() };
-    if optional || ty.accepts_nil() {
+    if !required && (optional || ty.accepts_nil()) {
         format!("{}?: {}", safe, ty.render())
     } else {
         format!("{}: {}", safe, ty.render())
@@ -173,6 +178,59 @@ pub fn is_identifier(s: &str) -> bool {
         _ => return false,
     }
     chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Turn an arbitrary Lua key into an identifier LuaLS can annotate.
+/// Dotted names stay dotted only when every segment is already an identifier.
+pub fn safe_annotation_name(s: &str) -> String {
+    let parts: Vec<&str> = s.split('.').collect();
+    let mut out: Vec<String> = Vec::with_capacity(parts.len());
+    for (i, part) in parts.iter().enumerate() {
+        let p = part.trim();
+        if is_identifier(p) {
+            out.push(p.to_owned());
+        } else {
+            let mut safe: String = p.chars().map(|c| {
+                if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }
+            }).collect();
+            if safe.is_empty() || safe.as_bytes()[0].is_ascii_digit() {
+                safe.insert(0, '_');
+            }
+            // Avoid collisions with generated sanitized names.
+            if i == 0 && safe == "self" { safe = "_self".into(); }
+            out.push(safe);
+        }
+    }
+    out.join(".")
+}
+
+/// Name suitable for an assignment target. Non-identifier segments become
+/// `_G["..."]` only at top level; nested paths use bracket syntax.
+pub fn safe_assignment_path(s: &str) -> String {
+    let parts: Vec<&str> = s.split('.').collect();
+    let mut out = String::new();
+    for (i, part) in parts.iter().enumerate() {
+        let p = *part;
+        let seg = if is_identifier(p) {
+            p.to_owned()
+        } else {
+            format!("[{:?}]", p)
+        };
+        if i == 0 {
+            if seg.starts_with('[') {
+                out.push_str("_G");
+                out.push_str(&seg);
+            } else {
+                out.push_str(&seg);
+            }
+        } else if seg.starts_with('[') {
+            out.push_str(&seg);
+        } else {
+            out.push('.');
+            out.push_str(&seg);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -210,6 +268,12 @@ mod tests {
         assert_eq!(map_cpp("sol::function").render(), "fun(...)");
         assert_eq!(map_cpp("std::shared_ptr<Proxy<sqlite3>>").render(), "Proxy.sqlite3");
         assert_eq!(map_cpp("Jila::FsState").render(), "Jila.FsState");
+    }
+
+    #[test]
+    fn explicit_self_is_required_even_for_any() {
+        assert_eq!(render_param_ex("self", "any", false, true), "self: any");
+        assert_eq!(render_param("x", "any", false), "x?: any");
     }
 
     #[test]

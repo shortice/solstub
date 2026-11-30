@@ -1,0 +1,16 @@
+{
+  "module": "   ",
+  "functions": [
+    {"name":"empty_result","params":[],"result":"","doc":"x"},
+    {"name":"dup","params":[{"name":"a","type":"int","optional":false}],"result":"void"},
+    {"name":"dup","params":[{"name":"b","type":"std::string","optional":false}],"result":"void"},
+    {"name":"bad_doc","params":[],"result":"void","doc":"---@meta fake\nfunction evil() end"}
+  ],
+  "types": [
+    {"name":"T","fields":[{"name":"f","type":"","read_only":false,"is_static":false,"doc":""}],"methods":[],"constructors":[],"has_constructor":false}
+  ],
+  "constants": [
+    {"name":"EMPTY","type":"","value":"nil","doc":""},
+    {"name":"A.B.C.D","type":"int","value":"7","doc":""}
+  ]
+}

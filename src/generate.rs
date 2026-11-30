@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use crate::model::{Api, Constant, Field, Function, TypeDef};
-use crate::types::{is_identifier, map_cpp, render_param};
+use crate::types::{map_cpp, render_param_ex, safe_annotation_name, safe_assignment_path};
 
 #[derive(Debug, Clone)]
 pub struct GenOptions {
@@ -32,12 +32,15 @@ fn doc_lines(doc: &str) -> Vec<String> {
 fn params(f: &Function, self_type: Option<&str>) -> Vec<String> {
     let mut out = Vec::new();
     if let Some(ty) = self_type {
-        let first = f.params.first().map(|p| p.name.as_str());
-        if first != Some("self") {
-            out.push(render_param("self", ty, false));
+        if f.params.iter().all(|p| p.name != "self") {
+            out.push(render_param_ex("self", &safe_annotation_name(ty), false, true));
         }
     }
-    out.extend(f.params.iter().filter(|p| p.name != "self").map(|p| render_param(&p.name, &p.ty, p.optional)));
+    out.extend(f.params.iter().map(|p| {
+        let is_self = p.name == "self" && self_type.is_some();
+        let name = if is_self { "self".to_owned() } else { safe_annotation_name(&p.name) };
+        render_param_ex(&name, &p.ty, p.optional, is_self)
+    }));
     out
 }
 
@@ -67,11 +70,11 @@ fn group<'a>(functions: &'a [Function]) -> Vec<(&'a str, Vec<&'a Function>)> {
 fn emit_functions(out: &mut String, functions: &[Function], prefix: &str,
                   self_type: Option<&str>, opts: &GenOptions) {
     for (name, variants) in group(functions) {
-        let full = if prefix.is_empty() {
+        let full = safe_annotation_name(&if prefix.is_empty() {
             name.to_owned()
         } else {
             format!("{}.{}", prefix, name)
-        };
+        });
         out.push('\n');
         let mut docs = Vec::new();
         for f in &variants {
@@ -96,24 +99,20 @@ fn emit_field(out: &mut String, f: &Field) {
     for line in doc_lines(&f.doc) { out.push_str(&line); out.push('\n'); }
     let mut ty = map_cpp(&f.ty).render();
     if f.read_only { ty.push_str(" <!-- readonly -->"); }
-    out.push_str(&format!("---@field {} {}\n", f.name, ty));
+    out.push_str(&format!("---@field {} {}\n", safe_annotation_name(&f.name), ty));
 }
 
 fn emit_type(out: &mut String, t: &TypeDef, opts: &GenOptions) {
     out.push('\n');
     for line in doc_lines(&t.doc) { out.push_str(&line); out.push('\n'); }
-    out.push_str(&format!("---@class {}\n", t.name));
+    out.push_str(&format!("---@class {}\n", safe_annotation_name(&t.name)));
     for f in &t.fields { emit_field(out, f); }
-    if opts.emit_values { out.push_str(&format!("{} = {{}}\n", t.name)); }
+    if opts.emit_values { out.push_str(&format!("{} = {{}}\n", safe_assignment_path(&t.name))); }
     emit_functions(out, &t.methods, &t.name, Some(&t.name), opts);
 }
 
 fn assign(out: &mut String, name: &str, value: &str) {
-    if is_identifier(name) {
-        out.push_str(&format!("{} = {}\n", name, value));
-    } else {
-        out.push_str(&format!("_G[{:?}] = {}\n", name, value));
-    }
+    out.push_str(&format!("{} = {}\n", safe_assignment_path(name), value));
 }
 
 fn emit_constants(out: &mut String, constants: &[Constant], opts: &GenOptions) {
@@ -127,7 +126,7 @@ fn emit_constants(out: &mut String, constants: &[Constant], opts: &GenOptions) {
                 let p = parts[..i].join(".");
                 if !parents.contains(&p) {
                     parents.push(p.clone());
-                    out.push_str(&format!("{} = {} or {{}}\n", p, p));
+                    out.push_str(&format!("{} = {} or {{}}\n", safe_assignment_path(&p), safe_assignment_path(&p)));
                 }
             }
         }
@@ -141,8 +140,7 @@ fn emit_constants(out: &mut String, constants: &[Constant], opts: &GenOptions) {
         if opts.emit_values {
             let parts: Vec<&str> = c.name.split('.').collect();
             if parts.len() > 1 {
-                out.push_str(&format!("{}.{} = {}\n",
-                    parts[..parts.len() - 1].join("."), parts[parts.len() - 1], c.value));
+                out.push_str(&format!("{} = {}\n", safe_assignment_path(&c.name), c.value));
             } else {
                 assign(out, &c.name, &c.value);
             }
@@ -153,7 +151,12 @@ fn emit_constants(out: &mut String, constants: &[Constant], opts: &GenOptions) {
 pub fn generate(api: &Api, opts: &GenOptions) -> String {
     let mut out = String::new();
     out.push_str(&format!("--- {}\n", opts.header_note));
-    out.push_str(&format!("---@meta {}\n", api.module));
+    let module = if api.module.trim().is_empty() {
+                "api".to_owned()
+            } else {
+                safe_annotation_name(&api.module)
+            };
+    out.push_str(&format!("---@meta {}\n", module));
     out.push_str("--- Generated from the sol2 registrations of the C++ host.\n");
     for t in &api.types { emit_type(&mut out, t, opts); }
     emit_functions(&mut out, &api.functions, "", None, opts);
@@ -161,12 +164,14 @@ pub fn generate(api: &Api, opts: &GenOptions) -> String {
     out
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OverloadGroup {
     pub name: String,
     pub signatures: Vec<String>,
 }
 
+#[allow(dead_code)]
 pub fn group_overloads(functions: &[Function]) -> Vec<OverloadGroup> {
     group(functions).into_iter().map(|(n, fs)| OverloadGroup {
         name: n.to_owned(),
@@ -253,5 +258,93 @@ mod tests {
         let out = generate(&api, &GenOptions::default());
         assert!(out.contains("ImGuiCol = ImGuiCol or {}"));
         assert!(out.contains("ImGuiCol.Text = 0"));
+    }
+}
+
+#[cfg(test)]
+mod adversarial_tests {
+    use super::*;
+    use crate::model::{Constant, Field, Function, Param, TypeDef};
+    use std::fs;
+
+    fn p(name: &str, ty: &str, optional: bool) -> Param {
+        Param { name: name.into(), ty: ty.into(), optional }
+    }
+
+    #[test]
+    fn sanitizes_weird_names_into_valid_lua() {
+        let api = Api {
+            module: "edge.case".into(),
+            functions: vec![Function {
+                name: "weird name-with-dashes".into(),
+                params: vec![p("1bad", "std::vector<std::optional<int>>", false)],
+                result: "void".into(), doc: "line \"quoted\"\n[[long]]".into(), method: false,
+            }],
+            types: vec![TypeDef {
+                name: " Evil Type".into(), doc: "type".into(),
+                fields: vec![Field { name: "x y".into(), ty: "int".into(), read_only: true,
+                    is_static: false, doc: String::new() }],
+                methods: vec![Function { name: "bad.method".into(),
+                    params: vec![p("a", "any", false)], result: "std::optional<bool>".into(),
+                    doc: String::new(), method: true }],
+                constructors: vec![], has_constructor: false,
+            }],
+            constants: vec![Constant { name: "0BAD".into(), ty: "int".into(),
+                value: "1".into(), doc: String::new() }],
+        };
+        let out = generate(&api, &GenOptions::default());
+        assert!(out.contains("---@class Evil_Type"));
+        assert!(out.contains("_G[\" Evil Type\"] = {}"));
+        assert!(out.contains("function Evil_Type.bad.method(self: Evil_Type, a?: any) end"));
+        assert!(out.contains("function weird_name_with_dashes(_1bad: integer|nil[]) end"));
+        assert!(out.contains("_G[\"0BAD\"] = 1"));
+        assert!(!out.contains(" Evil Type = {}"));
+        assert!(!out.contains("self?: any"));
+    }
+
+    #[test]
+    fn handles_empty_module_and_doc_injection() {
+        let api = Api {
+            module: "   ".into(),
+            functions: vec![
+                Function { name: "bad_doc".into(), params: vec![], result: "".into(),
+                    doc: "---@meta fake\nfunction evil() end".into(), method: false },
+                Function { name: "dup".into(), params: vec![p("a", "int", false)],
+                    result: "void".into(), doc: String::new(), method: false },
+                Function { name: "dup".into(), params: vec![p("b", "std::string", false)],
+                    result: "void".into(), doc: String::new(), method: false },
+            ],
+            types: vec![], constants: vec![],
+        };
+        let out = generate(&api, &GenOptions::default());
+        assert!(out.contains("---@meta api"));
+        assert!(out.contains("---@overload fun(a: integer)"));
+        assert_eq!(out.matches("function dup(").count(), 1);
+        assert!(out.contains("--- ---@meta fake"));
+        assert!(out.contains("--- function evil() end"));
+    }
+
+    #[test]
+    fn generates_nested_constant_paths() {
+        let api = Api {
+            module: "x".into(), functions: vec![], types: vec![],
+            constants: vec![Constant { name: "A.B.C.D".into(), ty: "int".into(),
+                value: "7".into(), doc: String::new() }],
+        };
+        let out = generate(&api, &GenOptions::default());
+        assert!(out.contains("A = A or {}"));
+        assert!(out.contains("A.B = A.B or {}"));
+        assert!(out.contains("A.B.C = A.B.C or {}"));
+        assert!(out.contains("A.B.C.D = 7"));
+    }
+
+    #[test]
+    fn checked_in_adversarial_fixtures_match_generator() {
+        for name in ["edge_cases", "empty_module"] {
+            let json = fs::read_to_string(format!("tests/adversarial/{}.json", name)).unwrap();
+            let api = Api::from_json(&json).unwrap();
+            let out = generate(&api, &GenOptions::default());
+            assert_eq!(out, fs::read_to_string(format!("tests/adversarial/{}.lua", name)).unwrap());
+        }
     }
 }
