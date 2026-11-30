@@ -34,6 +34,9 @@ int main(int argc, char** argv) {
     opts.globals = {"greet"};
     opts.constants = {"MAX", "TITLE", "flags.Alpha", "flags.Beta"};
     opts.usertypes = {"Counter"};
+    opts.usertype_methods.insert("Counter.add");
+    opts.usertype_methods.insert("Counter.get");
+    opts.usertype_methods.insert("Widget.id");
     // Host-provided metadata for informative stubs.
     opts.params["greet"] = {{"name", "std::string", false}};
     opts.params["Counter.add"] = {{"n", "int", false}};

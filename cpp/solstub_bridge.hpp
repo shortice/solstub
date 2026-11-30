@@ -87,6 +87,10 @@ struct Options {
     std::map<std::string, std::string> field_types;
     /// Read-only field names, e.g. "Counter.value".
     std::set<std::string> read_only;
+    /// Explicit usertype method names, e.g. "Counter.add". sol2 stores both
+    /// properties and methods as C functions, so hosts should list methods
+    /// here when they want them emitted as callable stubs.
+    std::set<std::string> usertype_methods;
 };
 
 namespace detail {
@@ -186,7 +190,7 @@ inline void collect_usertype(const sol::table& meta, const std::string& name,
                 f.read_only = opts.read_only.count(full) != 0;
                 f.doc = doc_for(opts, full);
                 type.fields.push_back(std::move(f));
-            } else if (v.is<sol::function>()) {
+            } else if (opts.usertype_methods.count(full)) {
                 Function f;
                 f.name = key;
                 f.params = params_for(opts, full);
@@ -194,6 +198,15 @@ inline void collect_usertype(const sol::table& meta, const std::string& name,
                 f.doc = doc_for(opts, full);
                 f.method = true;
                 type.methods.push_back(std::move(f));
+            } else {
+                // sol2 usertype properties are C functions too. Without
+                // metadata we cannot tell them from methods, so document a
+                // generic field rather than inventing a fake signature.
+                Field f;
+                f.name = key;
+                f.type_name = "any";
+                f.doc = doc_for(opts, full);
+                type.fields.push_back(std::move(f));
             }
         }
     }

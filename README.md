@@ -28,6 +28,9 @@ opts.globals = {"hello"};             // whitelist to skip Lua standard library
 opts.params["hello"] = {};           // optional: C++ parameter names are lost
 opts.results["hello"] = "std::string";
 opts.docs["hello"] = "Returns a greeting";
+// sol2 stores usertype properties and methods both as C functions; mark
+// methods explicitly when documenting usertypes.
+opts.usertype_methods.insert("Counter.add");
 solstub::describe(state, "api.json", opts);
 ```
 
@@ -78,3 +81,5 @@ The C++ bridge is tested against the sol2 3.5 single header vendored in Jila.
 - Overloads collapse into one LuaLS function with `---@overload` annotations because sol2 stores them behind one C function.
 - Variadic Lua functions are represented by a generic `arg1` parameter unless metadata is provided.
 - Complex custom C++ types not listed in `src/types.rs` are passed through as LuaLS names.
+- sol2 usertype properties and methods are both C functions; use `Options::usertype_methods` to distinguish them.
+- Without explicit `field_types`, an undocumented usertype member is emitted as a generic `any` field rather than a fake callable signature.
