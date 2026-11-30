@@ -169,6 +169,13 @@ inline void walk_table(const sol::table& t, const std::string& prefix,
                        const Options& opts, Api& api,
                        std::set<const void*>& visited, bool is_root = false);
 
+template <typename T>
+inline void push_unique(std::vector<T>& items, T item) {
+    for (const auto& existing : items)
+        if (existing.name == item.name) return;
+    items.push_back(std::move(item));
+}
+
 inline void collect_usertype(const sol::table& meta, const std::string& name,
                              const Options& opts, Api& api) {
     TypeDef type;
@@ -210,7 +217,7 @@ inline void collect_usertype(const sol::table& meta, const std::string& name,
             }
         }
     }
-    api.types.push_back(std::move(type));
+    detail::push_unique(api.types, std::move(type));
 }
 
 inline void add_constant(const std::string& name, const sol::object& v,
@@ -234,7 +241,7 @@ inline void add_constant(const std::string& name, const sol::object& v,
     } else {
         return;
     }
-    api.constants.push_back(std::move(c));
+    detail::push_unique(api.constants, std::move(c));
 }
 
 inline void collect_constant(sol::table globals, const std::string& path,
@@ -269,7 +276,7 @@ inline void walk_table(const sol::table& t, const std::string& prefix,
             f.params = params_for(opts, full);
             f.result = result_for(opts, full);
             f.doc = doc_for(opts, full);
-            api.functions.push_back(std::move(f));
+            detail::push_unique(api.functions, std::move(f));
         } else if (v.is<sol::table>()) {
             if (is_root && !opts.globals.empty() && !opts.globals.count(key)) continue;
             walk_table(v.as<sol::table>(), full, opts, api, visited, false);
@@ -287,6 +294,10 @@ inline bool describe(sol::state_view state, const std::string& path,
     api.module = opts.module;
     sol::table globals = state.globals();
     std::set<const void*> visited;
+    // Mark the globals table itself as visited; nested cycles then terminate.
+    globals.push(state.lua_state());
+    visited.insert(lua_topointer(state.lua_state(), -1));
+    lua_pop(state.lua_state(), 1);
     for (const auto& name : opts.globals) {
         sol::object v = globals[name];
         if (!v.valid()) continue;
@@ -296,7 +307,7 @@ inline bool describe(sol::state_view state, const std::string& path,
             f.params = detail::params_for(opts, name);
             f.result = detail::result_for(opts, name);
             f.doc = detail::doc_for(opts, name);
-            api.functions.push_back(std::move(f));
+            detail::push_unique(api.functions, std::move(f));
         } else if (v.is<sol::table>()) {
             detail::walk_table(v.as<sol::table>(), name, opts, api, visited, false);
         }
