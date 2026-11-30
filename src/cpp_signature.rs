@@ -65,6 +65,8 @@ pub fn free_function(source: &str, name: &str) -> Option<Signature> {
 /// Infer a usertype member from its definition in a struct/class.
 /// Returns `Some((type, is_method))`.
 pub fn class_member(source: &str, class: &str, member: &str) -> Option<(String, bool, Vec<(String, String)>)> {
+    // `Mem<int>` -> `Mem` for lookup in `template <typename T> struct Mem`.
+    let class = class.split('<').next().unwrap_or(class).trim();
     let lines: Vec<&str> = source.lines().collect();
     let mut in_class = false;
     let mut depth = 0i32;

@@ -144,3 +144,30 @@ that take `const Widget&`, and `src/host.cpp` registers the type and functions.
 The generated stub resolves `Widget` correctly even though the type is
 registered in a different file than its definition.
 
+
+## compile_commands.json, remote includes and templates
+
+When headers are found through `compile_commands.json` (or CMake include
+directories), just specify the `.cpp` files:
+
+```bash
+solstub from-cpp src/host.cpp app.lua --module app
+```
+
+The parser reads `-I` paths from `compile_commands.json` (searched next to the
+input and in `build/`), follows quoted `#include` directives, and resolves
+class definitions across all discovered files.
+
+C++ templates and static class methods are supported:
+
+```cpp
+lua.new_usertype<Mem<int>>("MemInt",
+    "value", &Mem<int>::value,
+    "set", &Mem<int>::set,
+    "kind", &Mem<int>::kind);
+```
+
+The generated stub uses the concrete template arguments (`integer` for
+`Mem<int>`) and emits static functions as `MemInt.kind()` rather than methods
+with `self`.
+

@@ -1,0 +1,7 @@
+[
+  {
+    "directory": "examples/cmake_probe",
+    "command": "c++ -Iinclude/deep -c src/host.cpp",
+    "file": "src/host.cpp"
+  }
+]

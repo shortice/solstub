@@ -15,7 +15,6 @@
 
 use anyhow::{Context, Result};
 use std::collections::BTreeMap;
-use std::path::Path;
 
 use crate::model::{Api, Constant, Field, Function, Param, TypeDef};
 
@@ -270,9 +269,61 @@ pub fn parse_cpp_files(paths: &[std::path::PathBuf]) -> Result<Api> {
     // entry points: headers and helper translation units are discovered.
     let mut queue: Vec<std::path::PathBuf> = files.clone();
     let mut seen = std::collections::BTreeSet::new();
-    let roots: Vec<std::path::PathBuf> = files.iter()
+    let mut roots: Vec<std::path::PathBuf> = files.iter()
         .filter_map(|p| p.parent().map(|d| d.to_path_buf()))
         .collect();
+    // Collect include directories from CMakeLists.txt files near the inputs.
+    for root in roots.clone() {
+        if let Some(project) = root.ancestors().nth(2).or_else(|| root.ancestors().last()) {
+            let mut cmake_dirs = Vec::new();
+            find_cmake(project, &mut cmake_dirs, 3);
+            for cmake in cmake_dirs {
+                let Ok(text) = std::fs::read_to_string(&cmake) else { continue; };
+                let base = cmake.parent().unwrap_or(project);
+                for dir in cmake_include_dirs(&text) {
+                    let mut resolved = base.join(dir.replace("${CMAKE_CURRENT_SOURCE_DIR}", "."));
+                    if let Ok(canon) = std::fs::canonicalize(&resolved) { resolved = canon; }
+                    if resolved.is_dir() { roots.push(resolved); }
+                }
+            }
+        }
+    }
+    // clangd/compile_commands.json is the most reliable source of include paths.
+    for path in paths {
+        for ancestor in path.ancestors() {
+            let candidates = [
+                ancestor.join("compile_commands.json"),
+                ancestor.join("build/compile_commands.json"),
+            ];
+            for cc in candidates {
+                if !cc.is_file() { continue; }
+                let Ok(text) = std::fs::read_to_string(&cc) else { continue; };
+                if let Ok(entries) = serde_json::from_str::<serde_json::Value>(&text) {
+                    if let Some(items) = entries.as_array() {
+                        for item in items {
+                            let command_owned = item.get("arguments").and_then(|v| v.as_array())
+                                .map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(" "));
+                            let Some(command) = item.get("command").and_then(|v| v.as_str())
+                                .or(command_owned.as_deref())
+                            else { continue; };
+                            let dir = item.get("directory").and_then(|v| v.as_str()).unwrap_or(".");
+                            let base = std::path::Path::new(dir);
+                            let mut tokens = command.split_whitespace().peekable();
+                            while let Some(tok) = tokens.next() {
+                                if tok == "-I" {
+                                    if let Some(inc) = tokens.next() { roots.push(base.join(inc)); }
+                                } else if let Some(inc) = tok.strip_prefix("-I") {
+                                    roots.push(base.join(inc));
+                                } else if tok == "-isystem" {
+                                    if let Some(inc) = tokens.next() { roots.push(base.join(inc)); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     while let Some(file) = queue.pop() {
         let key = std::fs::canonicalize(&file).unwrap_or_else(|_| file.clone());
         if !seen.insert(key.clone()) { continue; }
@@ -335,6 +386,39 @@ fn search_basename(dir: &std::path::Path, name: &str, out: &mut Vec<std::path::P
     }
 }
 
+fn find_cmake(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>, depth: usize) {
+    if depth == 0 { return; }
+    let Ok(entries) = std::fs::read_dir(dir) else { return; };
+    for e in entries.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            if p.file_name().and_then(|n| n.to_str()) == Some("build") { continue; }
+            find_cmake(&p, out, depth - 1);
+        } else if p.file_name().and_then(|n| n.to_str()) == Some("CMakeLists.txt") {
+            out.push(p);
+        }
+    }
+}
+
+fn cmake_include_dirs(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('#') { continue; }
+        if line.contains("include_directories") || line.contains("target_include_directories") {
+            for token in line.split(|c: char| c == '(' || c == ')' || c.is_whitespace()) {
+                if token.starts_with("${") || token.starts_with('/') || token.contains('/') || token.starts_with(".") {
+                    let clean = token.trim_matches(|c: char| c == '"' || c == '\'');
+                    if !clean.is_empty() && !clean.starts_with("${CMAKE_CURRENT_SOURCE_DIR}/src") {
+                        out.push(clean.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 fn quoted_includes(source: &str) -> Vec<String> {
     let mut out = Vec::new();
     for line in source.lines() {
@@ -367,10 +451,6 @@ fn collect_cpp_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) -
         }
     }
     Ok(())
-}
-
-pub fn parse_cpp(path: &Path) -> Result<Api> {
-    parse_cpp_files(&[path.to_path_buf()])
 }
 
 pub fn parse_source(source: &str) -> Result<Api> {
@@ -440,6 +520,9 @@ pub fn parse_source(source: &str) -> Result<Api> {
             let name = quoted_after(trimmed, "new_usertype<")
                 .or_else(|| quoted_after(trimmed, "new_usertype("))
                 .unwrap_or_else(|| "Type".to_owned());
+            let cpp_type = trimmed.split_once("new_usertype<")
+                .and_then(|(_, r)| r.find('>').map(|i| &r[..i]))
+                .unwrap_or(&name).trim().to_owned();
             let meta = pending.take_field(&name, "any");
             let mut type_doc_lines: Vec<String> = Vec::new();
             for line in meta.doc.lines() {
@@ -498,9 +581,20 @@ pub fn parse_source(source: &str) -> Result<Api> {
                 } else {
                     let key = expect_key.take().unwrap();
                     let full = format!("{}.{}", name, key);
+                    let template_arg = cpp_type.split_once('<').and_then(|(_, r)| r.trim_end_matches('>').split(',').next())
+                        .map(|s| s.trim().to_owned());
+                    let subst = |t: String| {
+                        if t == "T" {
+                            template_arg.clone().unwrap_or(t)
+                        } else {
+                            t.replace("<T>", &template_arg.clone().map(|a| format!("<{}>", a)).unwrap_or_else(|| "<T>".into()))
+                        }
+                    };
                     let member_hint = arg.split_once("::").map(|(_, m)| m.trim());
                     let inferred = member_hint
-                        .and_then(|m| crate::cpp_signature::class_member(source, &name, m));
+                        .and_then(|m| crate::cpp_signature::class_member(source, &cpp_type, m));
+                    let is_static = inferred.as_ref()
+                        .map(|(_, m, ps)| *m && ps.is_empty()).unwrap_or(false);
                     let is_method = inferred.as_ref().map(|(_, m, _)| *m).unwrap_or_else(|| {
                         arg.contains("&") && arg.contains("::")
                             && (arg.contains("(") || arg.contains("function") || arg.contains("lambda")
@@ -517,23 +611,33 @@ pub fn parse_source(source: &str) -> Result<Api> {
                             })
                         };
                         if let Some((ret, _, params)) = inferred {
-                            if fm.result == "any" { fm.result = ret; }
+                            if fm.result == "any" { fm.result = subst(ret); }
                             if fm.params.iter().any(|p| p.ty == "any") {
                                 fm.params = params.into_iter().map(|(n, t)| Param {
-                                    name: n, ty: t, optional: false,
+                                    name: n, ty: subst(t), optional: false,
                                 }).collect();
                             }
                         }
-                        type_def.methods.push(Function {
-                            name: key,
-                            params: fm.params,
-                            result: fm.result,
-                            doc: fm.doc,
-                            method: true,
-                        });
+                        if is_static {
+                            api.functions.push(Function {
+                                name: format!("{}.{}", name, key),
+                                params: fm.params,
+                                result: fm.result,
+                                doc: fm.doc,
+                                method: false,
+                            });
+                        } else {
+                            type_def.methods.push(Function {
+                                name: key,
+                                params: fm.params,
+                                result: fm.result,
+                                doc: fm.doc,
+                                method: true,
+                            });
+                        }
                     } else {
                         let inferred_ty = arg.split_once("::").map(|(_, m)| m.trim())
-                            .and_then(|m| crate::cpp_signature::class_member(source, &name, m).map(|(t, _, _)| t))
+                            .and_then(|m| crate::cpp_signature::class_member(source, &cpp_type, m).map(|(t, _, _)| subst(t)))
                             .unwrap_or_else(|| "any".into());
                         let fm = if let Some(comments) = member_meta.remove(&key) {
                             let mut m = FieldMeta::from_lines(&comments, &key, &inferred_ty);
@@ -798,5 +902,23 @@ mod include_discovery_tests {
         let describe = api.functions.iter().find(|f| f.name == "describe_widget").unwrap();
         assert_eq!(describe.params[0].ty, "Widget");
         assert_eq!(describe.result, "std::string");
+    }
+}
+
+#[cfg(test)]
+mod compile_commands_template_tests {
+    use super::*;
+
+    #[test]
+    fn compile_commands_include_and_templates() {
+        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("examples/cmake_probe/src/host.cpp");
+        let api = parse_cpp_files(&[base]).unwrap();
+        let mem = api.types.iter().find(|t| t.name == "MemInt").unwrap();
+        assert_eq!(mem.fields[0].ty, "int");
+        assert_eq!(mem.methods[0].params[0].ty, "int");
+        let kind = api.functions.iter().find(|f| f.name == "MemInt.kind").unwrap();
+        assert_eq!(kind.result, "std::string");
+        assert!(!kind.method);
     }
 }
