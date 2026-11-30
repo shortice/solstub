@@ -107,6 +107,18 @@ impl PendingComments {
     }
 }
 
+fn apply_fun_signature(meta: &mut FunMeta, sig: &crate::cpp_signature::Signature) {
+    if meta.params.iter().any(|p| p.ty != "any") { return; }
+    let mut params: Vec<Param> = sig.params.iter().map(|(name, ty)| Param {
+        name: name.clone(), ty: ty.clone(), optional: false,
+    }).collect();
+    if params.is_empty() {
+        params.push(Param { name: "arg1".into(), ty: "any".into(), optional: true });
+    }
+    meta.params = params;
+    meta.result = sig.result.clone();
+}
+
 fn line_doc(text: &str) -> Option<String> {
     let t = text.trim();
     if t.starts_with("///") {
@@ -259,26 +271,6 @@ pub fn parse_source(source: &str) -> Result<Api> {
     let mut table_functions: Vec<(String, String)> = Vec::new();
     let mut constants: Vec<Constant> = Vec::new();
     let mut member_meta: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
-    {
-        let mut run: Vec<String> = Vec::new();
-        for line in &lines {
-            let trimmed = line.trim();
-            if let Some(doc) = line_doc(trimmed) {
-                if run.last() != Some(&doc) { run.push(doc); }
-                continue;
-            }
-            if trimmed.starts_with('"') {
-                if let Some(key) = quoted_after(trimmed, "") {
-                    if !run.is_empty() {
-                        // Only keep run if it does not contain a plain class description
-                        // that appeared right before `new_usertype`.
-                        member_meta.insert(key, run.clone());
-                    }
-                }
-                run.clear();
-            }
-        }
-    }
 
     let mut block_comment = false;
     for (idx, line) in lines.iter().enumerate() {
@@ -312,7 +304,11 @@ pub fn parse_source(source: &str) -> Result<Api> {
             continue;
         }
         if let Some(name) = quoted_after(trimmed, "set_function(") {
-            let meta = pending.take_fun(&name);
+            let mut meta = pending.take_fun(&name);
+            let arg_text = trimmed.split_once("set_function(").map(|(_, r)| r).unwrap_or("");
+            let sig = crate::cpp_signature::lambda_signature(arg_text)
+                .or_else(|| crate::cpp_signature::free_function(source, &name));
+            if let Some(sig) = sig { apply_fun_signature(&mut meta, &sig); }
             fun_meta.insert(name.clone(), meta);
             api.functions.push(Function {
                 name,
@@ -330,9 +326,13 @@ pub fn parse_source(source: &str) -> Result<Api> {
                 .or_else(|| quoted_after(trimmed, "new_usertype("))
                 .unwrap_or_else(|| "Type".to_owned());
             let meta = pending.take_field(&name, "any");
+            let mut type_doc_lines: Vec<String> = Vec::new();
+            for line in meta.doc.lines() {
+                if !type_doc_lines.iter().any(|l| l == line) { type_doc_lines.push(line.to_owned()); }
+            }
             let mut type_def = TypeDef {
                 name: name.clone(),
-                doc: meta.doc.clone(),
+                doc: type_doc_lines.join("\n"),
                 ..TypeDef::default()
             };
             current_type = Some(name.clone());
@@ -353,14 +353,14 @@ pub fn parse_source(source: &str) -> Result<Api> {
                     j += 1;
                     continue;
                 }
-                if let Some(doc) = line_doc(part) {
-                    // Only comments on their own line directly before a member.
-                    if part.starts_with("///") { member_comments.push(doc); }
+                if part.starts_with("///") {
+                    if let Some(doc) = line_doc(part) { member_comments.push(doc); }
                 } else if part.starts_with('"') {
-                    // Attach comments queued just before this member key.
                     let key = quoted_after(part, "").unwrap_or_default();
                     if !key.is_empty() && !member_comments.is_empty() {
                         member_meta.insert(key, member_comments.drain(..).collect());
+                    } else {
+                        member_comments.clear();
                     }
                 }
                 block.push(' ');
@@ -383,19 +383,32 @@ pub fn parse_source(source: &str) -> Result<Api> {
                 } else {
                     let key = expect_key.take().unwrap();
                     let full = format!("{}.{}", name, key);
-                    let is_method = arg.contains("&") && arg.contains("::")
-                        && (arg.contains("(") || arg.contains("function") || arg.contains("lambda")
-                            || arg.contains("+") || arg.contains("[]") || arg.contains("{"));
+                    let member_hint = arg.split_once("::").map(|(_, m)| m.trim());
+                    let inferred = member_hint
+                        .and_then(|m| crate::cpp_signature::class_member(source, &name, m));
+                    let is_method = inferred.as_ref().map(|(_, m, _)| *m).unwrap_or_else(|| {
+                        arg.contains("&") && arg.contains("::")
+                            && (arg.contains("(") || arg.contains("function") || arg.contains("lambda")
+                                || arg.contains("+") || arg.contains("[]") || arg.contains("{"))
+                    });
                     if is_method {
-                        let fm = if let Some(comments) = member_meta.remove(&key) {
+                        let mut fm = if let Some(comments) = member_meta.remove(&key) {
                             FunMeta::from_lines(&comments)
                         } else {
                             fun_meta.get(&full).cloned().unwrap_or_else(|| FunMeta {
-                                doc: key.clone(),
+                                doc: String::new(),
                                 params: vec![Param { name: "arg1".into(), ty: "any".into(), optional: true }],
                                 result: "any".into(),
                             })
                         };
+                        if let Some((ret, _, params)) = inferred {
+                            if fm.result == "any" { fm.result = ret; }
+                            if fm.params.iter().any(|p| p.ty == "any") {
+                                fm.params = params.into_iter().map(|(n, t)| Param {
+                                    name: n, ty: t, optional: false,
+                                }).collect();
+                            }
+                        }
                         type_def.methods.push(Function {
                             name: key,
                             params: fm.params,
@@ -404,10 +417,15 @@ pub fn parse_source(source: &str) -> Result<Api> {
                             method: true,
                         });
                     } else {
+                        let inferred_ty = arg.split_once("::").map(|(_, m)| m.trim())
+                            .and_then(|m| crate::cpp_signature::class_member(source, &name, m).map(|(t, _, _)| t))
+                            .unwrap_or_else(|| "any".into());
                         let fm = if let Some(comments) = member_meta.remove(&key) {
-                            FieldMeta::from_lines(&comments, &key, "any")
+                            let mut m = FieldMeta::from_lines(&comments, &key, &inferred_ty);
+                            if m.ty == "any" { m.ty = inferred_ty; }
+                            m
                         } else {
-                            FieldMeta { doc: String::new(), ty: "any".into(), read_only: false }
+                            FieldMeta { doc: String::new(), ty: inferred_ty, read_only: false }
                         };
                         type_def.fields.push(Field {
                             name: key,
@@ -460,7 +478,11 @@ pub fn parse_source(source: &str) -> Result<Api> {
         // Track table.set_function("name", ...) for functions inside tables.
         if trimmed.contains(".set_function(\"") {
             if let Some(name) = quoted_after(trimmed, ".set_function(") {
-                let meta = pending.take_fun(&name);
+                let mut meta = pending.take_fun(&name);
+                let arg_text = trimmed.split_once(".set_function(").map(|(_, r)| r).unwrap_or("");
+                let sig = crate::cpp_signature::lambda_signature(arg_text)
+                    .or_else(|| crate::cpp_signature::free_function(source, &name));
+                if let Some(sig) = sig { apply_fun_signature(&mut meta, &sig); }
                 let prefix = trimmed.split(".set_function").next().unwrap_or("table").trim();
                 table_functions.push((format!("{}.{}", prefix, name), String::new()));
                 fun_meta.insert(format!("{}.{}", prefix, name), meta);
@@ -601,5 +623,27 @@ mod realistic_tests {
         assert!(constants.contains(&"VERSION"));
         assert!(constants.contains(&"DEFAULTS.width"));
         assert!(constants.contains(&"DEFAULTS.height"));
+    }
+}
+
+#[cfg(test)]
+mod no_type_comment_tests {
+    use super::*;
+
+    #[test]
+    fn infers_types_without_annotation_comments() {
+        let src = include_str!("../examples/no_type_comments.cpp");
+        let api = parse_source(src).unwrap();
+        let greet = api.functions.iter().find(|f| f.name == "greet").unwrap();
+        assert_eq!(greet.params[0].name, "name");
+        assert_eq!(greet.params[0].ty, "std::string");
+        assert_eq!(greet.result, "std::string");
+        let dbl = api.functions.iter().find(|f| f.name == "double").unwrap();
+        assert_eq!(dbl.params[0].ty, "int");
+        assert_eq!(dbl.result, "int");
+        let counter = api.types.iter().find(|t| t.name == "Counter").unwrap();
+        assert_eq!(counter.fields[0].ty, "int");
+        assert_eq!(counter.methods[0].params[0].name, "n");
+        assert_eq!(counter.methods[0].params[0].ty, "int");
     }
 }

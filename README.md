@@ -114,11 +114,17 @@ state.new_usertype<Counter>("Counter",
 solstub from-cpp examples/plain_sol2_api.cpp examples/plain_sol2_api.lua --module demo
 ```
 
-Comments can provide metadata:
+Comments only need to describe what the API does. Types are inferred from the C++ code:
 
-- `/// @param name std::string` and `/// @return std::string` for functions.
-- `/// @type int` and `/// @readonly` for usertype fields.
-- Plain `/// text` becomes a LuaLS doc comment.
+- lambda parameters and return expressions,
+- free-function definitions registered with `&function`,
+- struct/class field and method definitions used with `new_usertype<T>()`.
+
+Optional `/// @param name std::string`, `/// @return std::string`, `/// @type int`
+and `/// @readonly` tags remain supported when you want to override or add
+information that is not visible in the source.
 
 The full generated stub is in `examples/plain_sol2_api.lua`.
+See `examples/no_type_comments.cpp` and `examples/no_type_comments.lua` for a
+version with descriptive comments only and no explicit type tags.
 

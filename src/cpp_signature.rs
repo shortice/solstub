@@ -1,0 +1,224 @@
+//! Best-effort extraction of C++ signatures for plain sol2 registration code.
+//!
+//! This is deliberately syntactic. It does not compile C++ and does not need
+//! any solstub headers. Comments stay descriptive; types come from the code.
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Signature {
+    pub params: Vec<(String, String)>,
+    pub result: String,
+}
+
+/// Find a lambda parameter list: `[](int a, std::string b) { ... }` or
+/// `[&](auto x) -> int { ... }`.
+pub fn lambda_signature(text: &str) -> Option<Signature> {
+    let open = text.find('[')?;
+    let after_bracket = &text[open + 1..];
+    let close = after_bracket.find(']')?;
+    let rest = after_bracket[close + 1..].trim_start();
+    let paren_open = rest.strip_prefix('(')?;
+    let paren_close = paren_open.find(')')?;
+    let params = parse_params(&paren_open[..paren_close]);
+    let tail = paren_open[paren_close + 1..].trim_start();
+    let result = tail
+        .strip_prefix("->")
+        .map(|s| s.trim_start().split(|c: char| c == '{' || c == ';').next().unwrap_or("").trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            let body = tail.find('{').map(|i| &tail[i + 1..]).unwrap_or("");
+            infer_return(body).unwrap_or_else(|| "void".into())
+        });
+    Some(Signature { params, result })
+}
+
+/// Find a free function definition such as `int clamp(int v, int lo, int hi) { ... }`.
+pub fn free_function(source: &str, name: &str) -> Option<Signature> {
+    let lines: Vec<&str> = source.lines().collect();
+    for (i, raw) in lines.iter().enumerate() {
+        let line = strip_comment(raw).trim();
+        if line.is_empty() || line.starts_with('#') { continue; }
+        let name = clean_member(name);
+        let Some(pos) = find_word(line, name) else { continue; };
+        let before = line[..pos].trim();
+        if before.ends_with('.') || before.ends_with("::") || before.ends_with("&") { continue; }
+        let after = line[pos + name.len()..].trim_start();
+        let Some(paren_open) = after.strip_prefix('(') else { continue; };
+        let Some(paren_close) = paren_open.find(')') else { continue; };
+        let tail = paren_open[paren_close + 1..].trim_start();
+        let result = tail
+            .strip_prefix("->")
+            .map(|s| s.trim_start().split('{').next().unwrap_or("").trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| before.rsplit(|c: char| c.is_whitespace() || c == '*' || c == '&').next().unwrap_or("").to_owned());
+        let mut body = tail.find('{').map(|b| tail[b + 1..].to_owned()).unwrap_or_default();
+        for next in lines.iter().skip(i + 1) {
+            body.push('\n');
+            body.push_str(next);
+            if next.contains('}') { break; }
+        }
+        let result = if result.is_empty() { infer_return(&body).unwrap_or_else(|| "void".into()) } else { result };
+        return Some(Signature { params: parse_params(&paren_open[..paren_close]), result });
+    }
+    None
+}
+
+/// Infer a usertype member from its definition in a struct/class.
+/// Returns `Some((type, is_method))`.
+pub fn class_member(source: &str, class: &str, member: &str) -> Option<(String, bool, Vec<(String, String)>)> {
+    let lines: Vec<&str> = source.lines().collect();
+    let mut in_class = false;
+    let mut depth = 0i32;
+    for raw in &lines {
+        let line = strip_comment(raw).trim();
+        if !in_class {
+            if line.contains(class) && (line.starts_with("struct ") || line.starts_with("class ")) {
+                in_class = true;
+                depth = line.chars().filter(|&c| c == '{').count() as i32
+                    - line.chars().filter(|&c| c == '}').count() as i32;
+                let trimmed = line.trim_end_matches(';').trim();
+                let member = clean_member(member);
+        if let Some(pos) = find_word(trimmed, member) {
+                    let after = trimmed[pos + member.len()..].trim_start();
+                    if let Some(ty) = trimmed[..pos].trim().split_whitespace().last() {
+                        if !after.starts_with('(') { return Some((ty.to_owned(), false, vec![])); }
+                    }
+                }
+                if depth <= 0 { in_class = false; }
+            }
+            continue;
+        }
+        depth += line.chars().filter(|&c| c == '{').count() as i32;
+        depth -= line.chars().filter(|&c| c == '}').count() as i32;
+        if depth <= 0 { in_class = false; continue; }
+        let trimmed = line.trim_end_matches(';').trim();
+        let member = clean_member(member);
+        if let Some(pos) = find_word(trimmed, member) {
+            let after = trimmed[pos + member.len()..].trim_start();
+            if after.starts_with('(') {
+                let result = trimmed[..pos].trim().split_whitespace().last().unwrap_or("void").to_owned();
+                let params = if after.starts_with('(') {
+                    if let Some(close) = after.find(')') {
+                        parse_params(&after[1..close])
+                    } else { vec![] }
+                } else { vec![] };
+                return Some((result, true, params));
+            }
+            if after.starts_with('=') {
+                let value = after.trim_start_matches('=').trim();
+                let ty = if value.parse::<f64>().is_ok() {
+                    if value.contains('.') { "double" } else { "int" }
+                } else if value.starts_with('"') {
+                    "std::string"
+                } else if value == "true" || value == "false" {
+                    "bool"
+                } else {
+                    value.split('{').next().unwrap_or("").trim()
+                };
+                return Some((ty.to_owned(), false, vec![]));
+            }
+            let before = trimmed[..pos].trim();
+            if let Some(ty) = before.split_whitespace().last() {
+                return Some((ty.to_owned(), false, vec![]));
+            }
+        }
+    }
+    None
+}
+
+/// Guess the return type from `return expr;` inside a body.
+fn infer_return(body: &str) -> Option<String> {
+    for raw in body.lines() {
+        let line = strip_comment(raw).trim();
+        let Some(rest) = line.strip_prefix("return ") else { continue; };
+        let expr = rest.trim().trim_end_matches('}').trim().trim_end_matches(';').trim();
+        if expr.is_empty() { continue; }
+        let ty = if expr.parse::<i64>().is_ok() { "int" }
+            else if expr.parse::<f64>().is_ok() { "double" }
+            else if expr == "true" || expr == "false" { "bool" }
+            else if expr.starts_with('"') { "std::string" }
+            else if expr.contains('*') || expr.contains('+') || expr.contains('-') || expr.contains('/') {
+                "int"
+            }
+            else { return None };
+        return Some(ty.to_owned());
+    }
+    None
+}
+
+fn parse_params(text: &str) -> Vec<(String, String)> {
+    split_top(text).into_iter().filter_map(|p| {
+        let p = p.trim();
+        if p.is_empty() || p == "void" { return None; }
+        if p.starts_with("sol::") && p.contains("state") { return None; }
+        let (ty, name) = if let Some((a, b)) = p.rsplit_once(|c: char| c.is_whitespace()) {
+            (a.trim().to_owned(), b.trim().trim_start_matches('&').to_owned())
+        } else {
+            ("any".into(), p.to_owned())
+        };
+        Some((name, ty))
+    }).collect()
+}
+
+fn split_top(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut start = 0usize;
+    for (i, c) in text.char_indices() {
+        match c {
+            '<' | '(' | '[' | '{' => depth += 1,
+            '>' | ')' | ']' | '}' => depth -= 1,
+            ',' if depth == 0 => { out.push(&text[start..i]); start = i + 1; }
+            _ => {}
+        }
+    }
+    out.push(&text[start..]);
+    out
+}
+
+fn clean_member(s: &str) -> &str {
+    s.trim().trim_end_matches(|c: char| c == ';' || c == ')' || c == ',' || c == '}').trim()
+}
+
+fn find_word(line: &str, name: &str) -> Option<usize> {
+    let mut start = 0;
+    while let Some(pos) = line[start..].find(name) {
+        let idx = start + pos;
+        let before_ok = idx == 0 || !line[..idx].chars().last().is_some_and(|c| c.is_alphanumeric() || c == '_');
+        let after = line[idx + name.len()..].chars().next();
+        let after_ok = after.is_none_or(|c| !c.is_alphanumeric() && c != '_');
+        if before_ok && after_ok { return Some(idx); }
+        start = idx + name.len();
+    }
+    None
+}
+
+fn strip_comment(raw: &str) -> &str {
+    raw.split("//").next().unwrap_or(raw).split("/*").next().unwrap_or(raw)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lambda_params_and_result() {
+        let sig = lambda_signature("[](std::string name, int count) { return 42; }").unwrap();
+        assert_eq!(sig.params, vec![("name".into(), "std::string".into()), ("count".into(), "int".into())]);
+        assert_eq!(sig.result, "int");
+    }
+
+    #[test]
+    fn free_function_signature() {
+        let src = "int clamp(int value, int low, int high) {\n return value;\n}\n";
+        let sig = free_function(src, "clamp").unwrap();
+        assert_eq!(sig.result, "int");
+        assert_eq!(sig.params.len(), 3);
+    }
+
+    #[test]
+    fn struct_member_type() {
+        let src = "struct Config { int width = 800; std::string name; };";
+        assert_eq!(class_member(src, "Config", "width"), Some(("int".into(), false, vec![])));
+        assert_eq!(class_member(src, "Config", "name"), Some(("std::string".into(), false, vec![])));
+    }
+}
