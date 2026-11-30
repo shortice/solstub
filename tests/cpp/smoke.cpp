@@ -42,7 +42,6 @@ int main(int argc, char** argv) {
     opts.usertypes.insert("Counter");
     opts.usertype_methods.insert("Counter.add");
     opts.usertype_methods.insert("Counter.get");
-    opts.usertype_methods.insert("Widget.id");
 
     if (!solstub::describe(state, argv[1], opts)) {
         std::cerr << "describe failed\n";
