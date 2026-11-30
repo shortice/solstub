@@ -266,6 +266,52 @@ pub fn parse_cpp_files(paths: &[std::path::PathBuf]) -> Result<Api> {
             files.push(path.clone());
         }
     }
+    // Follow quoted #include directives so the user only has to pass .cpp
+    // entry points: headers and helper translation units are discovered.
+    let mut queue: Vec<std::path::PathBuf> = files.clone();
+    let mut seen = std::collections::BTreeSet::new();
+    let roots: Vec<std::path::PathBuf> = files.iter()
+        .filter_map(|p| p.parent().map(|d| d.to_path_buf()))
+        .collect();
+    while let Some(file) = queue.pop() {
+        let key = std::fs::canonicalize(&file).unwrap_or_else(|_| file.clone());
+        if !seen.insert(key.clone()) { continue; }
+        let Ok(text) = std::fs::read_to_string(&file) else { continue; };
+        for inc in quoted_includes(&text) {
+            let mut candidates = Vec::new();
+            if let Some(parent) = file.parent() { candidates.push(parent.join(&inc)); }
+            for root in &roots { candidates.push(root.join(&inc)); }
+            // Also search the common source tree by basename (handles
+            // `src/host.cpp` including `include/helpers.hpp`).
+            let base = std::path::Path::new(&inc);
+            for root in &roots {
+                if let Some(grand) = root.parent() {
+                    let mut found = Vec::new();
+                    search_basename(grand, base.file_name().and_then(|n| n.to_str()).unwrap_or(""), &mut found, 3);
+                    candidates.extend(found);
+                }
+            }
+            for cand in candidates {
+                if cand.is_file() && !seen.contains(&std::fs::canonicalize(&cand).unwrap_or_else(|_| cand.clone())) {
+                    if !files.contains(&cand) { files.push(cand.clone()); }
+                    queue.push(cand.clone());
+                    // Headers usually declare functions implemented in a sibling
+                    // .cpp with the same stem (helpers.hpp -> helpers.cpp).
+                    if let Some(stem) = cand.file_stem().and_then(|s| s.to_str()) {
+                        if let Some(parent) = cand.parent() {
+                            for ext in ["cpp", "cc", "cxx"] {
+                                let sibling = parent.join(format!("{}.{}", stem, ext));
+                                if sibling.is_file() && !files.contains(&sibling) {
+                                    files.push(sibling.clone());
+                                    queue.push(sibling);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     files.sort();
     files.dedup();
     let mut combined = String::new();
@@ -277,6 +323,32 @@ pub fn parse_cpp_files(paths: &[std::path::PathBuf]) -> Result<Api> {
         if !combined.ends_with('\n') { combined.push('\n'); }
     }
     parse_source(&combined)
+}
+
+fn search_basename(dir: &std::path::Path, name: &str, out: &mut Vec<std::path::PathBuf>, depth: usize) {
+    if depth == 0 { return; }
+    let Ok(entries) = std::fs::read_dir(dir) else { return; };
+    for e in entries.flatten() {
+        let p = e.path();
+        if p.is_dir() { search_basename(&p, name, out, depth - 1); }
+        else if p.file_name().and_then(|n| n.to_str()) == Some(name) { out.push(p); }
+    }
+}
+
+fn quoted_includes(source: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in source.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("#include") {
+            let rest = rest.trim();
+            if rest.starts_with('"') {
+                if let Some(end) = rest[1..].find('"') {
+                    out.push(rest[1..1 + end].to_owned());
+                }
+            }
+        }
+    }
+    out
 }
 
 fn collect_cpp_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) -> Result<()> {
@@ -709,5 +781,22 @@ mod multi_file_tests {
         assert_eq!(describe.result, "std::string");
         let make = api.functions.iter().find(|f| f.name == "make_widget").unwrap();
         assert_eq!(make.result, "Widget");
+    }
+}
+
+#[cfg(test)]
+mod include_discovery_tests {
+    use super::*;
+
+    #[test]
+    fn follows_includes_from_cpp_entry_point() {
+        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("examples/multi_file/src/host.cpp");
+        let api = parse_cpp_files(&[base]).unwrap();
+        let widget = api.types.iter().find(|t| t.name == "Widget").unwrap();
+        assert_eq!(widget.fields[0].ty, "std::string");
+        let describe = api.functions.iter().find(|f| f.name == "describe_widget").unwrap();
+        assert_eq!(describe.params[0].ty, "Widget");
+        assert_eq!(describe.result, "std::string");
     }
 }

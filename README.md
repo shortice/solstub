@@ -135,7 +135,8 @@ Pass several files or a directory. The parser reads definitions from all files
 first, then resolves registrations wherever they occur.
 
 ```bash
-solstub from-cpp include src examples/multi_file_multi.lua --module app
+# Just name the .cpp entry point; quoted #include dependencies are followed.
+solstub from-cpp src/host.cpp app.lua --module app
 ```
 
 `include/widget.hpp` defines `Widget`, `src/helpers.cpp` defines free functions
