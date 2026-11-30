@@ -32,9 +32,12 @@ fn doc_lines(doc: &str) -> Vec<String> {
 fn params(f: &Function, self_type: Option<&str>) -> Vec<String> {
     let mut out = Vec::new();
     if let Some(ty) = self_type {
-        out.push(render_param("self", ty, false));
+        let first = f.params.first().map(|p| p.name.as_str());
+        if first != Some("self") {
+            out.push(render_param("self", ty, false));
+        }
     }
-    out.extend(f.params.iter().map(|p| render_param(&p.name, &p.ty, p.optional)));
+    out.extend(f.params.iter().filter(|p| p.name != "self").map(|p| render_param(&p.name, &p.ty, p.optional)));
     out
 }
 

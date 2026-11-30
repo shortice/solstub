@@ -1,0 +1,80 @@
+# solstub
+
+Generate [LuaLS](https://github.com/LuaLS/lua-language-server) `.lua` stubs from a **live** `sol2` API. Instead of parsing C++ source or Lua scripts, solstub asks the C++ host to dump the registrations that actually exist in `sol::state`.
+
+## Repository layout
+
+- `src/` — Rust CLI and JSON → LuaLS generator.
+- `cpp/solstub_bridge.hpp` — header-only C++ bridge (include after `sol/sol.hpp`).
+- `examples/host_api_dump.cpp` — complete C++ host example using a usertype, overloaded function, constants and nested tables.
+- `tests/cpp/smoke.cpp` — minimal C++ smoke test.
+- `tests/cpp/vendor/` — Lua 5.4 sources used by the C++ tests only.
+
+## Workflow
+
+1. In the C++ host, call `solstub::describe()` **after all API registration**:
+
+```cpp
+#include <sol/sol.hpp>
+#include "solstub_bridge.hpp"
+
+sol::state state;
+state.open_libraries(sol::lib::base);
+state.set_function("hello", [] { return "world"; });
+
+solstub::Options opts;
+opts.module = "my_game";
+opts.globals = {"hello"};             // whitelist to skip Lua standard library
+opts.params["hello"] = {};           // optional: C++ parameter names are lost
+opts.results["hello"] = "std::string";
+opts.docs["hello"] = "Returns a greeting";
+solstub::describe(state, "api.json", opts);
+```
+
+2. Generate stubs:
+
+```bash
+cargo run -- generate api.json api.lua
+cargo run -- check api.json
+```
+
+3. Point LuaLS at `api.lua` (or copy it into your Lua project) for completion and diagnostics.
+
+## What the bridge reports
+
+- Functions registered in global tables.
+- Usertype methods/fields from sol2's registry metatables.
+- Constants and nested-table values.
+- Documentation and C++ type strings supplied via `Options`.
+
+Because Lua does not retain C++ parameter names or signatures, use `Options` for precise annotations. C++ types are mapped to LuaLS types by `src/types.rs` (`int → integer`, `std::string → string`, `std::vector<T> → T[]`, `std::optional<T> → T|nil`, etc.).
+
+## Example
+
+See `examples/host_api_dump.cpp` for an annotated host, and `tests/cpp/smoke.json` for the JSON emitted by the smoke test. The generated Lua starts with `---@meta`, then `---@class` blocks for usertypes, function declarations with overload annotations, and constant assignments.
+
+## Build and test
+
+Rust:
+
+```bash
+cargo test --all-targets
+```
+
+C++ smoke test (from `tests/cpp`, with Lua 5.4 sources vendored here):
+
+```bash
+gcc -std=c11 -O0 -c vendor/*.c
+g++ -std=c++20 -I../../cpp -I/workspace/jila/src/external -Ivendor -O0 \
+  -o smoke smoke.cpp *.o -ldl
+./smoke smoke.json
+python3 -m json.tool smoke.json >/dev/null
+```
+
+The C++ bridge is tested against the sol2 3.5 single header vendored in Jila.
+
+## Limitations
+
+- Overloads collapse into one LuaLS function with `---@overload` annotations because sol2 stores them behind one C function.
+- Variadic Lua functions are represented by a generic `arg1` parameter unless metadata is provided.
+- Complex custom C++ types not listed in `src/types.rs` are passed through as LuaLS names.

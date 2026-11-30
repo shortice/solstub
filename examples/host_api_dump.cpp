@@ -31,12 +31,12 @@ int main(int argc, char** argv) {
 
     solstub::Options opts;
     opts.module = "smoke";
-    opts.globals = {"greet", "Counter"};
+    opts.globals = {"greet"};
     opts.constants = {"MAX", "TITLE", "flags.Alpha", "flags.Beta"};
     opts.usertypes = {"Counter"};
     // Host-provided metadata for informative stubs.
     opts.params["greet"] = {{"name", "std::string", false}};
-    opts.params["Counter.add"] = {{"self", "Counter", false}, {"n", "int", false}};
+    opts.params["Counter.add"] = {{"n", "int", false}};
     opts.results["greet"] = "std::string";
     opts.results["Counter.get"] = "int";
     opts.docs["greet"] = "Greets a person.\nWith a second line.";
