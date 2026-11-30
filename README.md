@@ -83,3 +83,42 @@ The C++ bridge is tested against the sol2 3.5 single header vendored in Jila.
 - Complex custom C++ types not listed in `src/types.rs` are passed through as LuaLS names.
 - sol2 usertype properties and methods are both C functions; use `Options::usertype_methods` to distinguish them.
 - Without explicit `field_types`, an undocumented usertype member is emitted as a generic `any` field rather than a fake callable signature.
+
+## Plain sol2 source mode (no bridge required)
+
+If you want the C++ file to contain only sol2 registrations, use `from-cpp`.
+The C++ file does **not** include any solstub header and does **not** call
+`describe()` or create `solstub::Options`.
+
+```cpp
+// examples/plain_sol2_api.cpp
+#include <sol/sol.hpp>
+
+/// Greets a person.
+/// @param name std::string
+/// @return std::string
+state.set_function("greet", [](std::string name) { return "Hello " + name; });
+
+state["MAX"] = 42;
+
+/// A counter.
+state.new_usertype<Counter>("Counter",
+    /// @type int
+    /// @readonly
+    "value", &Counter::value,
+    /// @param n int
+    "add", &Counter::add);
+```
+
+```bash
+solstub from-cpp examples/plain_sol2_api.cpp examples/plain_sol2_api.lua --module demo
+```
+
+Comments can provide metadata:
+
+- `/// @param name std::string` and `/// @return std::string` for functions.
+- `/// @type int` and `/// @readonly` for usertype fields.
+- Plain `/// text` becomes a LuaLS doc comment.
+
+The full generated stub is in `examples/plain_sol2_api.lua`.
+

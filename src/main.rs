@@ -1,3 +1,4 @@
+mod cpp_parse;
 mod generate;
 mod model;
 mod types;
@@ -30,6 +31,20 @@ enum Command {
         #[arg(long)]
         types_only: bool,
     },
+    /// Generate .lua stubs directly from a plain C++ sol2 registration file.
+    /// No solstub header, Options or describe() call is needed in the C++ file.
+    FromCpp {
+        /// C++ source file containing sol2 registrations.
+        input: PathBuf,
+        /// Destination .lua file.
+        output: PathBuf,
+        /// Module name used in `---@meta <name>`.
+        #[arg(long)]
+        module: Option<String>,
+        /// Do not emit runtime values (class tables, constants).
+        #[arg(long)]
+        types_only: bool,
+    },
     /// Validate a JSON API dump without generating anything.
     Check {
         input: PathBuf,
@@ -43,6 +58,21 @@ fn main() -> Result<()> {
             let text = std::fs::read_to_string(&input)
                 .with_context(|| format!("reading {}", input.display()))?;
             let mut api = model::Api::from_json(&text)
+                .with_context(|| format!("parsing {}", input.display()))?;
+            if let Some(m) = module {
+                api.module = m;
+            }
+            let opts = GenOptions {
+                emit_values: !types_only,
+                ..GenOptions::default()
+            };
+            let lua = generate::generate(&api, &opts);
+            std::fs::write(&output, &lua)
+                .with_context(|| format!("writing {}", output.display()))?;
+            println!("wrote {} ({} bytes)", output.display(), lua.len());
+        }
+        Command::FromCpp { input, output, module, types_only } => {
+            let mut api = cpp_parse::parse_cpp(&input)
                 .with_context(|| format!("parsing {}", input.display()))?;
             if let Some(m) = module {
                 api.module = m;

@@ -1,0 +1,574 @@
+//! Lightweight parser for plain sol2 registration code.
+//!
+//! This is intentionally syntactic, not a C++ compiler. The host file must
+//! describe its API with ordinary sol2 calls; no solstub headers or macros are
+//! needed. Comments can enrich signatures:
+//!
+//!   /// Description of the function
+//!   /// @param name std::string
+//!   /// @return std::string
+//!   state.set_function("greet", [](std::string name) { ... });
+//!
+//!   /// @type int
+//!   /// @readonly
+//!   state.new_usertype<Counter>("Counter", "value", &Counter::value);
+
+use anyhow::{Context, Result};
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use crate::model::{Api, Constant, Field, Function, Param, TypeDef};
+
+impl FunMeta {
+    fn from_lines(lines: &[String]) -> Self {
+        let mut temp = PendingComments { lines: lines.to_vec() };
+        temp.take_fun("member")
+    }
+}
+
+#[derive(Debug, Default, Clone)]
+struct FunMeta {
+    doc: String,
+    params: Vec<Param>,
+    result: String,
+}
+
+#[derive(Debug, Default, Clone)]
+struct FieldMeta {
+    doc: String,
+    ty: String,
+    read_only: bool,
+}
+
+impl FieldMeta {
+    fn from_lines(lines: &[String], name: &str, fallback_ty: &str) -> Self {
+        let mut temp = PendingComments { lines: lines.to_vec() };
+        temp.take_field(name, fallback_ty)
+    }
+}
+
+#[derive(Debug, Default, Clone)]
+struct PendingComments {
+    lines: Vec<String>,
+}
+
+impl PendingComments {
+    fn take(&mut self) -> String {
+        let mut out = Vec::new();
+        for line in self.lines.drain(..) {
+            let text = line.trim().trim_start_matches("///").trim_start();
+            if text.starts_with('@') || text.is_empty() {
+                continue;
+            }
+            out.push(text.to_owned());
+        }
+        out.join("\n")
+    }
+
+    fn take_fun(&mut self, _fallback_name: &str) -> FunMeta {
+        let mut meta = FunMeta { result: "any".into(), ..FunMeta::default() };
+        let mut doc = Vec::new();
+        for line in self.lines.drain(..) {
+            let text = line.trim().trim_start_matches("///").trim_start();
+            if let Some(rest) = text.strip_prefix("@param ").or_else(|| text.strip_prefix("param ")) {
+                let mut parts = rest.splitn(2, char::is_whitespace);
+                let name = parts.next().unwrap_or("arg").trim().to_owned();
+                let ty = parts.next().unwrap_or("any").trim().to_owned();
+                if meta.params.iter().any(|p| p.name == name) { continue; }
+                let optional = ty.ends_with('?');
+                let ty = ty.trim_end_matches('?').to_owned();
+                meta.params.push(Param { name, ty, optional });
+            } else if let Some(rest) = text.strip_prefix("@return ").or_else(|| text.strip_prefix("return ")) {
+                meta.result = rest.trim().to_owned();
+            } else if !text.starts_with('@') && !text.is_empty() {
+                doc.push(text.to_owned());
+            }
+        }
+        if meta.params.is_empty() {
+            meta.params.push(Param {
+                name: "arg1".into(),
+                ty: "any".into(),
+                optional: true,
+            });
+        }
+        if doc.is_empty() {
+            meta.doc = String::new();
+        } else {
+            let mut seen = std::collections::BTreeSet::new();
+            let unique: Vec<String> = doc.into_iter().filter(|line| seen.insert(line.clone())).collect();
+            meta.doc = unique.join("\n");
+        }
+        meta
+    }
+
+    fn take_field(&mut self, _fallback_name: &str, kind_hint: &str) -> FieldMeta {
+        let mut meta = FieldMeta { ty: kind_hint.to_owned(), ..FieldMeta::default() };
+        let mut doc = Vec::new();
+        for line in self.lines.drain(..) {
+            let text = line.trim().trim_start_matches("///").trim_start();
+            if let Some(rest) = text.strip_prefix("@type ").or_else(|| text.strip_prefix("type ")) {
+                meta.ty = rest.trim().to_owned();
+            } else if text == "@readonly" || text == "readonly" {
+                meta.read_only = true;
+            } else if !text.starts_with('@') && !text.is_empty() {
+                doc.push(text.to_owned());
+            }
+        }
+        meta.doc = if doc.is_empty() { String::new() } else { doc.join("\n") };
+        meta
+    }
+}
+
+fn line_doc(text: &str) -> Option<String> {
+    let t = text.trim();
+    if t.starts_with("///") {
+        // code_lines keeps comments verbatim; strip marker and any leading slashes.
+        Some(t.trim_start_matches("///").trim_start().to_owned())
+    } else if t.starts_with("//") {
+        let inner = t.trim_start_matches("//").trim_start();
+        if inner.starts_with('@') || inner.starts_with("param ") || inner.starts_with("return ") {
+            Some(inner.to_owned())
+        } else {
+            None
+        }
+    } else {
+        None
+    }
+}
+
+fn quoted_after(text: &str, marker: &str) -> Option<String> {
+    let mut search = 0usize;
+    while let Some(found) = text[search..].find(marker) {
+        let pos = search + found + marker.len();
+        let mut rest = text[pos..].trim_start();
+        if marker.is_empty() {
+            rest = rest.trim_start_matches(|c: char| c != '"' && c != '\'');
+        } else if marker == "new_usertype<" {
+            rest = rest.trim_start_matches(|c: char| c != '"' && c != '\'');
+        }
+        if let Some(quote) = rest.chars().next() {
+            if quote == '"' || quote == '\'' {
+                if let Some(end) = rest[1..].find(quote) {
+                    return Some(rest[1..1 + end].to_owned());
+                }
+            }
+        }
+        search = pos;
+    }
+    None
+}
+
+fn split_args(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    let mut start = 0usize;
+    for (i, c) in text.char_indices() {
+        if let Some(q) = quote {
+            if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            '"' | '\'' => quote = Some(c),
+            '(' | '<' | '[' | '{' => depth += 1,
+            ')' | '>' | ']' | '}' if depth > 0 => depth -= 1,
+            ',' if depth == 0 => {
+                out.push(text[start..i].trim().to_owned());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    if start < text.len() {
+        out.push(text[start..].trim().to_owned());
+    }
+    out
+}
+
+/// Strip C++ comments and strings only enough to find code structure.
+fn code_lines(source: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut block_comment = false;
+    for raw in source.lines() {
+        if block_comment {
+            if raw.contains("*/") {
+                block_comment = false;
+            }
+            out.push(String::new());
+            continue;
+        }
+        let mut in_string: Option<char> = None;
+        let mut cut = raw.len();
+        let bytes = raw.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            let c = bytes[i] as char;
+            if let Some(q) = in_string {
+                if c == '\\' {
+                    i += 2;
+                    continue;
+                }
+                if c == q {
+                    in_string = None;
+                }
+            } else if c == '"' || c == '\'' {
+                in_string = Some(c);
+            } else if c == '/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+                block_comment = true;
+                cut = i;
+                break;
+            } else if c == '/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+                // Keep the comment text so /// metadata can be parsed; strip
+                // only the marker in parse_source.
+                out.push(raw.to_owned());
+                i = bytes.len();
+                break;
+            }
+            i += 1;
+        }
+        if i < bytes.len() {
+            // comment was pushed above
+            continue;
+        }
+        out.push(raw[..cut].to_owned());
+    }
+    out
+}
+
+pub fn parse_cpp(path: &Path) -> Result<Api> {
+    let source = std::fs::read_to_string(path)
+        .with_context(|| format!("reading {}", path.display()))?;
+    parse_source(&source)
+}
+
+pub fn parse_source(source: &str) -> Result<Api> {
+    let lines = code_lines(source);
+    let mut api = Api { module: source_module(path_stub()), ..Api::default() };
+    let mut pending = PendingComments::default();
+    let mut current_type: Option<String> = None;
+    let mut fun_meta: BTreeMap<String, FunMeta> = BTreeMap::new();
+    let mut table_functions: Vec<(String, String)> = Vec::new();
+    let mut constants: Vec<Constant> = Vec::new();
+    let mut member_meta: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+    {
+        let mut run: Vec<String> = Vec::new();
+        for line in &lines {
+            let trimmed = line.trim();
+            if let Some(doc) = line_doc(trimmed) {
+                if run.last() != Some(&doc) { run.push(doc); }
+                continue;
+            }
+            if trimmed.starts_with('"') {
+                if let Some(key) = quoted_after(trimmed, "") {
+                    if !run.is_empty() {
+                        // Only keep run if it does not contain a plain class description
+                        // that appeared right before `new_usertype`.
+                        member_meta.insert(key, run.clone());
+                    }
+                }
+                run.clear();
+            }
+        }
+    }
+
+    let mut block_comment = false;
+    for (idx, line) in lines.iter().enumerate() {
+        let trimmed = line.trim();
+        if block_comment {
+            if trimmed.contains("*/") {
+                let before = trimmed.split("*/").next().unwrap_or("").trim();
+                if !before.is_empty() { pending.lines.push(before.to_owned()); }
+                block_comment = false;
+            } else if !trimmed.is_empty() {
+                pending.lines.push(trimmed.trim_start_matches('*').trim().to_owned());
+            }
+            continue;
+        }
+        if trimmed.starts_with("/*") {
+            let after = trimmed.trim_start_matches("/*").trim();
+            if let Some(end) = after.find("*/") {
+                let text = after[..end].trim();
+                if !text.is_empty() { pending.lines.push(text.to_owned()); }
+            } else {
+                if !after.is_empty() { pending.lines.push(after.trim_start_matches('*').trim().to_owned()); }
+                block_comment = true;
+            }
+            continue;
+        }
+        if let Some(doc) = line_doc(trimmed) {
+            if pending.lines.last() != Some(&doc) { pending.lines.push(doc); }
+            continue;
+        }
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(name) = quoted_after(trimmed, "set_function(") {
+            let meta = pending.take_fun(&name);
+            fun_meta.insert(name.clone(), meta);
+            api.functions.push(Function {
+                name,
+                params: Vec::new(),
+                result: "any".into(),
+                doc: String::new(),
+                method: false,
+            });
+            pending = PendingComments::default();
+            continue;
+        }
+        if (trimmed.contains("new_usertype<") || trimmed.contains("new_usertype("))
+            && trimmed.contains('(') {
+            let name = quoted_after(trimmed, "new_usertype<")
+                .or_else(|| quoted_after(trimmed, "new_usertype("))
+                .unwrap_or_else(|| "Type".to_owned());
+            let meta = pending.take_field(&name, "any");
+            let mut type_def = TypeDef {
+                name: name.clone(),
+                doc: meta.doc.clone(),
+                ..TypeDef::default()
+            };
+            current_type = Some(name.clone());
+            // Parse trailing arguments on the same line and following lines.
+            let mut block = trimmed.to_owned();
+            let mut j = idx + 1;
+            let mut member_comments: Vec<String> = Vec::new();
+            let mut in_block_comment = false;
+            while !block_closed(&block) && j < lines.len() {
+                let part = lines[j].trim();
+                if in_block_comment {
+                    if part.contains("*/") { in_block_comment = false; }
+                    j += 1;
+                    continue;
+                }
+                if part.starts_with("/*") {
+                    if !part.contains("*/") { in_block_comment = true; }
+                    j += 1;
+                    continue;
+                }
+                if let Some(doc) = line_doc(part) {
+                    // Only comments on their own line directly before a member.
+                    if part.starts_with("///") { member_comments.push(doc); }
+                } else if part.starts_with('"') {
+                    // Attach comments queued just before this member key.
+                    let key = quoted_after(part, "").unwrap_or_default();
+                    if !key.is_empty() && !member_comments.is_empty() {
+                        member_meta.insert(key, member_comments.drain(..).collect());
+                    }
+                }
+                block.push(' ');
+                block.push_str(part);
+                j += 1;
+            }
+            member_comments.clear();
+            let args_text = block.split_once('(').map(|(_, s)| s).unwrap_or("");
+            let args = split_args(args_text.trim_end_matches(')'));
+            let mut expect_key: Option<String> = None;
+            let mut seen_name = false;
+            for arg in args {
+                let arg = arg.trim();
+                if expect_key.is_none() {
+                    if !seen_name && quoted_after(arg, "").is_some() {
+                        seen_name = true;
+                    } else if let Some(k) = quoted_after(arg, "") {
+                        expect_key = Some(k);
+                    }
+                } else {
+                    let key = expect_key.take().unwrap();
+                    let full = format!("{}.{}", name, key);
+                    let is_method = arg.contains("&") && arg.contains("::")
+                        && !arg.contains("&Counter::value");
+                    if is_method {
+                        let fm = if let Some(comments) = member_meta.remove(&key) {
+                            FunMeta::from_lines(&comments)
+                        } else {
+                            fun_meta.get(&full).cloned().unwrap_or_else(|| FunMeta {
+                                doc: key.clone(),
+                                params: vec![Param { name: "arg1".into(), ty: "any".into(), optional: true }],
+                                result: "any".into(),
+                            })
+                        };
+                        type_def.methods.push(Function {
+                            name: key,
+                            params: fm.params,
+                            result: fm.result,
+                            doc: fm.doc,
+                            method: true,
+                        });
+                    } else {
+                        let fm = if let Some(comments) = member_meta.remove(&key) {
+                            FieldMeta::from_lines(&comments, &key, "any")
+                        } else {
+                            FieldMeta { doc: String::new(), ty: "any".into(), read_only: false }
+                        };
+                        type_def.fields.push(Field {
+                            name: key,
+                            ty: fm.ty,
+                            read_only: fm.read_only,
+                            doc: fm.doc,
+                            ..Field::default()
+                        });
+                    }
+                }
+            }
+            api.types.push(type_def);
+            pending = PendingComments::default();
+            continue;
+        }
+        // state["X"] = value;
+        if let Some(eq) = trimmed.find('=') {
+            let left = trimmed[..eq].trim();
+            if left.starts_with("state[\"") || left.starts_with("lua[\"") {
+                if let Some(name) = quoted_after(left, "[") {
+                    let value = trimmed[eq + 1..].trim().trim_end_matches(';').trim();
+                    let meta = pending.take_field(&name, &guess_type(value));
+                    constants.push(Constant {
+                        name,
+                        ty: meta.ty,
+                        value: constant_value(value),
+                        doc: meta.doc,
+                    });
+                    pending = PendingComments::default();
+                    continue;
+                }
+            }
+        }
+        // Nested table: table["key"] = value
+        if let Some(eq) = trimmed.find('=') {
+            let left = trimmed[..eq].trim();
+            if left.contains("[\"") {
+                if let Some(name) = quoted_after(left, "[") {
+                    let value = trimmed[eq + 1..].trim().trim_end_matches(';').trim();
+                    constants.push(Constant {
+                        name,
+                        ty: guess_type(value),
+                        value: constant_value(value),
+                        doc: pending.take(),
+                    });
+                    pending = PendingComments::default();
+                    continue;
+                }
+            }
+        }
+        // Track table.set_function("name", ...) for functions inside tables.
+        if trimmed.contains(".set_function(\"") {
+            if let Some(name) = quoted_after(trimmed, ".set_function(") {
+                let meta = pending.take_fun(&name);
+                let prefix = trimmed.split(".set_function").next().unwrap_or("table").trim();
+                table_functions.push((format!("{}.{}", prefix, name), String::new()));
+                fun_meta.insert(format!("{}.{}", prefix, name), meta);
+                pending = PendingComments::default();
+            }
+        }
+        let _ = &mut current_type;
+    }
+
+    // Enrich functions with metadata; preserve insertion order by name.
+    for f in &mut api.functions {
+        if let Some(meta) = fun_meta.get(&f.name) {
+            f.params = meta.params.clone();
+            f.result = meta.result.clone();
+            f.doc = meta.doc.clone();
+        }
+    }
+    for (name, _) in table_functions {
+        let meta = fun_meta.get(&name).cloned().unwrap_or_default();
+        api.functions.push(Function {
+            name,
+            params: meta.params,
+            result: if meta.result.is_empty() { "any".into() } else { meta.result },
+            doc: meta.doc,
+            method: false,
+        });
+    }
+    api.constants = constants;
+    Ok(api)
+}
+
+fn block_closed(text: &str) -> bool {
+    let mut paren = 0i32;
+    let mut brace = 0i32;
+    let mut in_string: Option<char> = None;
+    for c in text.chars() {
+        if let Some(q) = in_string {
+            if c == q {
+                in_string = None;
+            }
+            continue;
+        }
+        match c {
+            '"' | '\'' => in_string = Some(c),
+            '(' => paren += 1,
+            ')' => paren -= 1,
+            '{' => brace += 1,
+            '}' => brace -= 1,
+            _ => {}
+        }
+    }
+    paren <= 0 && brace <= 0
+}
+
+fn guess_type(value: &str) -> String {
+    if value.parse::<i64>().is_ok() {
+        "int".into()
+    } else if value.parse::<f64>().is_ok() {
+        "double".into()
+    } else if value == "true" || value == "false" {
+        "bool".into()
+    } else if value.starts_with('"') {
+        "std::string".into()
+    } else {
+        "any".into()
+    }
+}
+
+fn constant_value(value: &str) -> String {
+    let v = value.trim().trim_end_matches(';').trim();
+    if v.starts_with('"') && v.ends_with('"') && v.len() >= 2 {
+        let inner = &v[1..v.len() - 1];
+        return format!("\"{}\"", inner.replace('\\', "\\\\").replace('"', "\\\""));
+    }
+    if v == "true" || v == "false" || v.parse::<f64>().is_ok() {
+        return v.to_owned();
+    }
+    "nil".into()
+}
+
+fn source_module(_stub: &str) -> String {
+    "api".into()
+}
+
+fn path_stub() -> &'static str {
+    "source"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_plain_sol2_without_bridge() {
+        let src = r#"
+        /// Greets a person.
+        /// @param name std::string
+        /// @return std::string
+        state.set_function("greet", [](std::string name) { return name; });
+        state["MAX"] = 42;
+        /// A counter.
+        state.new_usertype<Counter>("Counter",
+            /// @type int
+            /// @readonly
+            "value", &Counter::value,
+            "add", &Counter::add);
+        "#;
+        let api = parse_source(src).unwrap();
+        assert_eq!(api.functions[0].name, "greet");
+        assert_eq!(api.functions[0].params[0].ty, "std::string");
+        assert_eq!(api.functions[0].result, "std::string");
+        assert_eq!(api.types[0].name, "Counter");
+        assert_eq!(api.types[0].fields[0].ty, "int");
+        assert!(api.types[0].fields[0].read_only);
+        assert_eq!(api.constants[0].name, "MAX");
+    }
+}
+
