@@ -565,6 +565,25 @@ pub fn parse_source(source: &str) -> Result<Api> {
                 }
             }
             let sigs = if sigs.is_empty() {
+                let member_ptr = arg_text.rsplit_once("&").and_then(|(_, rest)| {
+                    let rest = rest.trim().trim_end_matches(|c: char| !(c.is_alphanumeric() || c == '_'));
+                    rest.split_once("::").map(|(class, member)| {
+                        let class = class.trim().rsplit("::").next().unwrap_or(class).trim().to_owned();
+                        let member = crate::cpp_signature::clean_member(member);
+                        crate::cpp_signature::class_member(source, &class, member)
+                            .or_else(|| ast.class_member(&class, member).map(|s| {
+                                (s.result, !s.params.is_empty(), s.params)
+                            }))
+                            .map(|(result, _, params)| {
+                                let mut all = vec![("self".to_owned(), class.clone())];
+                                all.extend(params);
+                                crate::cpp_signature::Signature { params: all, result }
+                            })
+                    }).flatten()
+                });
+                member_ptr.into_iter().collect::<Vec<_>>()
+            } else { sigs };
+            let sigs = if sigs.is_empty() {
                 crate::cpp_signature::free_function(source, &name)
                     .or_else(|| ast.functions.get(&name).cloned())
                     .into_iter().collect()
@@ -698,6 +717,16 @@ pub fn parse_source(source: &str) -> Result<Api> {
             }
             member_comments.clear();
             let args_text = block.split_once('(').map(|(_, s)| s).unwrap_or("");
+            if let Some(pos) = block.find("sol::bases<") {
+                let after = &block[pos + "sol::bases<".len()..];
+                if let Some(end) = after.find('>') {
+                    for base in split_args(&after[..end]) {
+                        let base = base.trim().trim_start_matches("public ")
+                            .trim_start_matches("private ").trim().to_owned();
+                        if !base.is_empty() { type_def.bases.push(base); }
+                    }
+                }
+            }
             if let Some(ctor_pos) = block.find("sol::constructors<") {
                 let after = &block[ctor_pos + "sol::constructors<".len()..];
                 if let Some(end) = after.find(">") {
@@ -746,7 +775,14 @@ pub fn parse_source(source: &str) -> Result<Api> {
                     };
                     let member_hint = arg.rsplit_once("::")
                         .map(|(_, m)| crate::cpp_signature::clean_member(m));
-                    let lookup_type = cpp_type.rsplit("::").next().unwrap_or(&cpp_type).to_owned();
+                    let default_lookup = cpp_type.rsplit("::").next().unwrap_or(&cpp_type).trim().to_owned();
+                    let lookup_type = arg.rsplit_once("::")
+                        .map(|(owner, _)| owner.rsplit('&').next().unwrap_or(owner)
+                            .trim().trim_end_matches(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':'))
+                            .rsplit("::").next().unwrap_or("").trim().to_owned())
+                        .filter(|c| !c.is_empty()
+                            && c.chars().all(|ch| ch.is_alphanumeric() || ch == '_'))
+                        .unwrap_or(default_lookup);
                     let inferred = member_hint.and_then(|m| {
                         crate::cpp_signature::class_member(source, &lookup_type, m)
                             .or_else(|| ast.class_member(&lookup_type, m)
@@ -1023,6 +1059,13 @@ fn dedupe_api(api: &mut Api) {
             name: t.name.clone(), doc: t.doc.clone(), ..TypeDef::default()
         });
         if entry.doc.is_empty() { entry.doc = t.doc.clone(); }
+        entry.has_constructor |= t.has_constructor;
+        for b in t.bases {
+            if !entry.bases.contains(&b) { entry.bases.push(b); }
+        }
+        for c in t.constructors {
+            if !entry.constructors.contains(&c) { entry.constructors.push(c); }
+        }
         for f in t.fields {
             if !entry.fields.iter().any(|e| e.name == f.name) { entry.fields.push(f); }
         }
@@ -1334,5 +1377,25 @@ mod property_tests {
         assert!(level.read_only);
         let id = p.fields.iter().find(|f| f.name == "id").unwrap();
         assert!(id.read_only);
+    }
+}
+
+#[cfg(test)]
+mod inheritance_tests {
+    use super::*;
+
+    #[test]
+    fn bases_and_member_pointer_registration() {
+        let src = include_str!("../examples/ts_probe/inheritance.cpp");
+        let api = parse_source(src).unwrap();
+        let derived = api.types.iter().find(|t| t.name == "Derived").unwrap();
+        assert_eq!(derived.bases, vec!["Base".to_owned()]);
+        let base_value = derived.fields.iter().find(|f| f.name == "base_value").unwrap();
+        assert_eq!(base_value.ty, "int");
+        let tick = api.functions.iter().find(|f| f.name == "tick").unwrap();
+        assert_eq!(tick.params.len(), 1);
+        assert_eq!(tick.params[0].name, "self");
+        assert_eq!(tick.params[0].ty, "Derived");
+        assert_eq!(tick.result, "int");
     }
 }

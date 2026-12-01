@@ -301,3 +301,36 @@ lua.new_usertype<Player>("Player",
 The first form emits a normal field; the latter two emit
 `<!-- readonly -->` annotations. The field type comes from the getter.
 
+
+### Inheritance and member pointers
+
+```cpp
+struct Base { int base_value = 1; };
+struct Derived : Base {
+  int value = 2;
+  int get() const { return value; }
+};
+
+lua.set_function("tick", &Derived::get);
+
+lua.new_usertype<Derived>("Derived",
+  sol::base_classes, sol::bases<Base>(),
+  "value", &Derived::value,
+  "base_value", &Base::base_value);
+```
+
+Generates:
+
+```lua
+---@class Derived : Base
+---@field value integer
+---@field base_value integer
+Derived = {}
+
+---@return integer
+function tick(self: Derived) end
+```
+
+Member-pointer types are resolved from the class before `::`, not only from
+the registered usertype.
+

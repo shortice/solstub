@@ -48,6 +48,8 @@ pub struct Field {
 pub struct TypeDef {
     pub name: String,
     #[serde(default)]
+    pub bases: Vec<String>,
+    #[serde(default)]
     pub doc: String,
     #[serde(default)]
     pub fields: Vec<Field>,

@@ -105,7 +105,14 @@ fn emit_field(out: &mut String, f: &Field) {
 fn emit_type(out: &mut String, t: &TypeDef, opts: &GenOptions) {
     out.push('\n');
     for line in doc_lines(&t.doc) { out.push_str(&line); out.push('\n'); }
-    out.push_str(&format!("---@class {}\n", safe_annotation_name(&t.name)));
+    let class_line = if t.bases.is_empty() {
+        format!("---@class {}\n", safe_annotation_name(&t.name))
+    } else {
+        let bases = t.bases.iter().map(|b| safe_annotation_name(b))
+            .collect::<Vec<_>>().join(", ");
+        format!("---@class {} : {}\n", safe_annotation_name(&t.name), bases)
+    };
+    out.push_str(&class_line);
     for f in &t.fields { emit_field(out, f); }
     if opts.emit_values { out.push_str(&format!("{} = {{}}\n", safe_assignment_path(&t.name))); }
     emit_functions(out, &t.methods, &t.name, Some(&t.name), opts);
@@ -199,6 +206,7 @@ mod tests {
                     result: "std::optional<bool>".into(), doc: String::new(), method: false },
             ],
             types: vec![TypeDef {
+                bases: vec![],
                 name: "Counter".into(), doc: "A counter.\nWith docs.".into(),
                 fields: vec![Field { name: "value".into(), ty: "int".into(), read_only: true,
                     is_static: false, doc: "Current value".into() }],
@@ -281,7 +289,7 @@ mod adversarial_tests {
                 result: "void".into(), doc: "line \"quoted\"\n[[long]]".into(), method: false,
             }],
             types: vec![TypeDef {
-                name: " Evil Type".into(), doc: "type".into(),
+                name: " Evil Type".into(), bases: vec![], doc: "type".into(),
                 fields: vec![Field { name: "x y".into(), ty: "int".into(), read_only: true,
                     is_static: false, doc: String::new() }],
                 methods: vec![Function { name: "bad.method".into(),
