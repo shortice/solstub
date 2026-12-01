@@ -488,6 +488,7 @@ pub fn parse_source(source: &str) -> Result<Api> {
     let mut api = Api { module: source_module(path_stub()), ..Api::default() };
     let mut pending = PendingComments::default();
     let mut current_type: Option<String> = None;
+    let mut usertype_vars: std::collections::HashMap<String, (String, String)> = std::collections::HashMap::new();
     let mut fun_meta: BTreeMap<String, FunMeta> = BTreeMap::new();
     let mut table_functions: Vec<(String, String)> = Vec::new();
     let mut explicit_overloads: Vec<Function> = Vec::new();
@@ -496,7 +497,13 @@ pub fn parse_source(source: &str) -> Result<Api> {
 
     let mut block_comment = false;
     for (idx, line) in lines.iter().enumerate() {
-        let trimmed = line.trim();
+        let mut effective = line.trim().to_owned();
+        if effective.contains('[') && !effective.contains('=') && idx + 1 < lines.len()
+            && lines[idx + 1].trim_start().starts_with('=') {
+            effective.push(' ');
+            effective.push_str(lines[idx + 1].trim());
+        }
+        let trimmed = effective.as_str();
         if trimmed.contains("solstub source boundary") {
             pending = PendingComments::default();
             continue;
@@ -673,6 +680,24 @@ pub fn parse_source(source: &str) -> Result<Api> {
             let cpp_type = trimmed.split_once("new_usertype<")
                 .and_then(|(_, r)| r.find('>').map(|i| &r[..i]))
                 .unwrap_or(&name).trim().to_owned();
+            let var_from_lhs = trimmed.split_once('=').map(|(lhs, _)| {
+                lhs.split_whitespace().last().unwrap_or("").trim().to_owned()
+            });
+            let var = var_from_lhs.filter(|v| !v.is_empty() && v != "auto")
+                .or_else(|| {
+                    lines[..idx].iter().rev().take(4).find_map(|prev| {
+                        let p = prev.trim();
+                        if !p.contains('=') && (p.starts_with("auto ")
+                            || p.contains("usertype<")) {
+                            let v = p.split_whitespace().last().unwrap_or("").trim()
+                                .trim_end_matches(|c: char| !(c.is_alphanumeric() || c == '_'));
+                            if !v.is_empty() && v != "auto" { Some(v.to_owned()) } else { None }
+                        } else { None }
+                    })
+                });
+            if let Some(var) = var {
+                usertype_vars.insert(var, (name.clone(), cpp_type.clone()));
+            }
             let meta = pending.take_field(&name, "any");
             let mut type_doc_lines: Vec<String> = Vec::new();
             for line in meta.doc.lines() {
@@ -938,6 +963,107 @@ pub fn parse_source(source: &str) -> Result<Api> {
                     pending = PendingComments::default();
                     continue;
                 }
+            }
+        }
+        // Assignment-style usertype registration:
+        //   auto t = lua.new_usertype<T>("T");
+        //   t["name"] = &T::member;
+        //   t["prop"] = sol::property(&T::get, &T::set);
+        //   t.set("name", sol::readonly(&T::field));
+        //   t[sol::base_classes] = sol::bases<Base>();
+        let mut assigned: Option<(String, String, String)> = None;
+        for (var, (lua_name, _cpp)) in &usertype_vars {
+            if let Some(pos) = trimmed.find(&format!("{}[", var)) {
+                if let Some(eq) = trimmed[pos..].find('=') {
+                    let left = &trimmed[pos..pos + eq];
+                    let key = if left.contains("base_classes") {
+                        "__bases".to_owned()
+                    } else {
+                        quoted_after(left, "[").unwrap_or_default()
+                    };
+                    let rhs = trimmed[pos + eq + 1..].trim().trim_end_matches(';').trim().to_owned();
+                    assigned = Some((lua_name.clone(), key, rhs));
+                    break;
+                }
+            }
+            if let Some(pos) = trimmed.find(&format!("{}.set(", var)) {
+                if let Some(name) = quoted_after(&trimmed[pos..], ".set(") {
+                    let after = trimmed[pos..].split_once(".set(").map(|(_, r)| r).unwrap_or("");
+                    let rhs = after.rsplit_once(')').map(|(r, _)| r).unwrap_or(after)
+                        .trim().trim_end_matches(';').trim();
+                    let rhs = rhs.split_once(',').map(|(_, r)| r.trim()).unwrap_or(rhs).to_owned();
+                    assigned = Some((lua_name.clone(), name, rhs));
+                    break;
+                }
+            }
+        }
+        if let Some((lua_name, key, rhs)) = assigned {
+            if let Some(td) = api.types.iter_mut().find(|t| t.name == lua_name) {
+                if key == "__bases" {
+                    if let Some(pos) = rhs.find("sol::bases<") {
+                        let after = &rhs[pos + "sol::bases<".len()..];
+                        if let Some(end) = after.find('>') {
+                            for b in split_args(&after[..end]) {
+                                let b = b.trim().trim_start_matches("public ")
+                                    .trim_start_matches("private ").to_owned();
+                                if !b.is_empty() && !td.bases.contains(&b) { td.bases.push(b); }
+                            }
+                        }
+                    }
+                    pending = PendingComments::default();
+                    continue;
+                }
+                let readonly = rhs.contains("readonly");
+                let prop = rhs.contains("sol::property") || rhs.contains("sol::readonly_property");
+                let mut member_ptrs: Vec<(String, String)> = Vec::new();
+                for (pos, _) in rhs.match_indices('&') {
+                    let rest = &rhs[pos + 1..];
+                    if let Some((class, after)) = rest.split_once("::") {
+                        let class = class.trim().trim_start_matches(|c: char| !(c.is_alphanumeric() || c == '_'))
+                            .rsplit("::").next().unwrap_or(class).trim().to_owned();
+                        let member: String = after.chars()
+                            .take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+                        if !class.is_empty() && !member.is_empty() {
+                            member_ptrs.push((class, member));
+                        }
+                    }
+                }
+                let (class, member) = member_ptrs.first().cloned()
+                    .unwrap_or_else(|| (td.name.clone(), "__unknown".to_owned()));
+                let info = if member == "__unknown" { None } else {
+                    crate::cpp_signature::class_member(source, &class, &member)
+                        .or_else(|| ast.class_member(&class, &member)
+                            .map(|s| (s.result, !s.params.is_empty(), s.params)))
+                };
+                let setter = member_ptrs.get(1).map(|(_, m)| m.as_str());
+                let is_method = !prop && info.as_ref().map(|(_, m, _)| *m).unwrap_or(false);
+                if is_method {
+                    if let Some((result, _, params)) = info {
+                        td.methods.push(Function {
+                            name: key.clone(),
+                            params: std::iter::once(Param {
+                                name: "self".into(), ty: td.name.clone(), optional: false,
+                            }).chain(params.into_iter().map(|(n, t)| Param {
+                                name: n, ty: ast.resolve_alias(&t), optional: false,
+                            })).collect(),
+                            result: ast.resolve_alias(&result),
+                            doc: pending.take_fun(&key).doc,
+                            method: true,
+                        });
+                    }
+                } else {
+                    let ty = info.map(|(t, _, _)| ast.resolve_alias(&t))
+                        .unwrap_or_else(|| "any".to_owned());
+                    td.fields.push(Field {
+                        name: key.clone(),
+                        ty,
+                        read_only: readonly || (prop && setter.is_none()),
+                        doc: pending.take_field(&key, "any").doc,
+                        ..Field::default()
+                    });
+                }
+                pending = PendingComments::default();
+                continue;
             }
         }
         // lua.set("name", value) — constant registration.
@@ -1397,5 +1523,29 @@ mod inheritance_tests {
         assert_eq!(tick.params[0].name, "self");
         assert_eq!(tick.params[0].ty, "Derived");
         assert_eq!(tick.result, "int");
+    }
+}
+
+#[cfg(test)]
+mod assignment_style_tests {
+    use super::*;
+
+    #[test]
+    fn assignment_style_members_properties_and_bases() {
+        let src = include_str!("../examples/ts_probe/assignment_style.cpp");
+        let api = parse_source(src).unwrap();
+        let p = api.types.iter().find(|t| t.name == "player").unwrap();
+        let hp = p.fields.iter().find(|f| f.name == "hp").unwrap();
+        assert_eq!(hp.ty, "int");
+        assert!(!hp.read_only);
+        let bullets = p.fields.iter().find(|f| f.name == "bullets").unwrap();
+        assert_eq!(bullets.ty, "int");
+        assert!(bullets.read_only);
+        let shoot = p.methods.iter().find(|f| f.name == "shoot").unwrap();
+        assert_eq!(shoot.result, "bool");
+        assert_eq!(shoot.params.len(), 1);
+        assert_eq!(shoot.params[0].ty, "player");
+        let armor = api.types.iter().find(|t| t.name == "armor").unwrap();
+        assert_eq!(armor.bases, vec!["BaseObject".to_owned()]);
     }
 }

@@ -334,3 +334,23 @@ function tick(self: Derived) end
 Member-pointer types are resolved from the class before `::`, not only from
 the registered usertype.
 
+
+### Assignment-style registration
+
+sol2 often splits registration across statements:
+
+```cpp
+sol::usertype<player> player_type
+    = lua.new_usertype<player>("player");
+
+player_type["shoot"] = &player::shoot;
+player_type["hp"] = sol::property(&player::get_hp, &player::set_hp);
+player_type.set("bullets", sol::readonly(&player::bullets));
+
+luaArmor[sol::base_classes]
+    = sol::bases<BaseObject>();
+```
+
+These are now recognized too: fields, methods, mutable/readonly properties and
+base classes are attached to the existing type definition.
+
