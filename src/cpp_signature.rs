@@ -104,7 +104,14 @@ pub fn class_member(source: &str, class: &str, member: &str) -> Option<(String, 
                 let member = clean_member(member);
         if let Some(pos) = find_word(trimmed, member) {
                     let after = trimmed[pos + member.len()..].trim_start();
-                    if let Some(ty) = trimmed[..pos].trim().split_whitespace().last() {
+                    let before = trimmed[..pos].trim();
+                    let before = before.rsplit('{').next().unwrap_or(before).trim();
+                    let ty = if before.contains(',') {
+                        before.split_whitespace().next()
+                    } else {
+                        before.split_whitespace().last()
+                    };
+                    if let Some(ty) = ty {
                         if !after.starts_with('(') { return Some((ty.to_owned(), false, vec![])); }
                     }
                 }
@@ -127,6 +134,15 @@ pub fn class_member(source: &str, class: &str, member: &str) -> Option<(String, 
                     } else { vec![] }
                 } else { vec![] };
                 return Some((result, true, params));
+            }
+            if after.starts_with(',') {
+                let before = trimmed[..pos].trim();
+                let ty = if before.contains(',') {
+                    before.split_whitespace().next().unwrap_or("any")
+                } else {
+                    before.split_whitespace().last().unwrap_or("any")
+                };
+                return Some((ty.to_owned(), false, vec![]));
             }
             if after.starts_with('=') {
                 let value = after.trim_start_matches('=').trim();
@@ -155,7 +171,8 @@ fn infer_return(body: &str) -> Option<String> {
     for raw in body.lines() {
         let line = strip_comment(raw).trim();
         let Some(rest) = line.strip_prefix("return ") else { continue; };
-        let expr = rest.trim().trim_end_matches('}').trim().trim_end_matches(';').trim();
+        let expr = rest.trim();
+        let expr = expr.split(';').next().unwrap_or(expr).trim();
         if expr.is_empty() { continue; }
         let ty = if expr.parse::<i64>().is_ok() { "int" }
             else if expr.parse::<f64>().is_ok() { "double" }
@@ -251,4 +268,32 @@ mod tests {
         assert_eq!(class_member(src, "Config", "width"), Some(("int".into(), false, vec![])));
         assert_eq!(class_member(src, "Config", "name"), Some(("std::string".into(), false, vec![])));
     }
+}
+
+/// Read explicit enumerator values from `enum class X { A = 1, B = 10 };`.
+pub fn enum_values(source: &str, name: &str) -> std::collections::HashMap<String, String> {
+    let mut out = std::collections::HashMap::new();
+    let rest = source;
+    let needle = format!("enum class {}", name);
+    while let Some(pos) = rest.find(&needle) {
+        let after = &rest[pos + needle.len()..];
+        let Some(open) = after.find('{') else { break; };
+        let Some(close) = after.find('}') else { break; };
+        let body = &after[open + 1..close];
+        let mut next = 0i64;
+        for part in split_top(body) {
+            let part = part.trim();
+            if part.is_empty() { continue; }
+            if let Some((key, value)) = part.split_once('=') {
+                let v = value.trim().trim_end_matches(',').trim().to_owned();
+                out.insert(key.trim().to_owned(), v.clone());
+                if let Ok(n) = v.parse::<i64>() { next = n + 1; }
+            } else {
+                out.insert(part.trim_end_matches(',').trim().to_owned(), next.to_string());
+                next += 1;
+            }
+        }
+        break;
+    }
+    out
 }

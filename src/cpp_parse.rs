@@ -161,7 +161,7 @@ fn quoted_after(text: &str, marker: &str) -> Option<String> {
         let mut rest = text[pos..].trim_start();
         if marker.is_empty() {
             rest = rest.trim_start_matches(|c: char| c != '"' && c != '\'');
-        } else if marker == "new_usertype<" {
+        } else if marker == "new_usertype<" || marker == "new_enum<" {
             rest = rest.trim_start_matches(|c: char| c != '"' && c != '\'');
         }
         if let Some(quote) = rest.chars().next() {
@@ -577,6 +577,51 @@ pub fn parse_source(source: &str) -> Result<Api> {
             pending = PendingComments::default();
             continue;
         }
+        if trimmed.contains("new_enum<") && trimmed.contains('(') {
+            let name = quoted_after(trimmed, "new_enum<")
+                .unwrap_or_else(|| "Enum".to_owned());
+            let mut block = trimmed.to_owned();
+            let mut j = idx + 1;
+            while !block_closed(&block) && j < lines.len() {
+                block.push(' ');
+                block.push_str(lines[j].trim());
+                j += 1;
+            }
+            let args_text = block.split_once('(').map(|(_, r)| r).unwrap_or("");
+            let args = split_args(args_text.trim_end_matches(')'));
+            let mut expect_key: Option<String> = None;
+            let mut seen_name = false;
+            let mut index = 0i64;
+            let cpp_enum = trimmed.split_once("new_enum<")
+                .and_then(|(_, r)| r.find('>').map(|i| &r[..i])).unwrap_or(&name)
+                .rsplit("::").next().unwrap_or(&name).trim().to_owned();
+            let enum_vals = crate::cpp_signature::enum_values(source, &cpp_enum);
+            for arg in args {
+                let arg = arg.trim();
+                if expect_key.is_none() {
+                    if !seen_name && quoted_after(arg, "").is_some() {
+                        seen_name = true;
+                    } else if let Some(k) = quoted_after(arg, "") {
+                        expect_key = Some(k);
+                    }
+                } else if let Some(key) = expect_key.take() {
+                    constants.push(Constant {
+                        name: format!("{}.{}", name, key),
+                        ty: "int".to_owned(),
+                        value: if let Some(v) = enum_vals.get(&key).cloned() {
+                            v
+                        } else {
+                            let v = index.to_string();
+                            index += 1;
+                            v
+                        },
+                        doc: String::new(),
+                    });
+                }
+            }
+            pending = PendingComments::default();
+            continue;
+        }
         if (trimmed.contains("new_usertype<") || trimmed.contains("new_usertype("))
             && trimmed.contains('(') {
             let name = quoted_after(trimmed, "new_usertype<")
@@ -659,9 +704,12 @@ pub fn parse_source(source: &str) -> Result<Api> {
                             .or_else(|| ast.class_member(&lookup_type, m)
                                 .map(|s| (s.result, !s.params.is_empty(), s.params)))
                     });
+                    let lambda_sig = if arg.trim_start().starts_with('[') || arg.contains("[](") {
+                        crate::cpp_signature::lambda_signature(arg)
+                    } else { None };
                     let is_static = inferred.as_ref()
                         .map(|(_, m, ps)| *m && ps.is_empty()).unwrap_or(false);
-                    let is_method = inferred.as_ref().map(|(_, m, _)| *m).unwrap_or_else(|| {
+                    let is_method = lambda_sig.is_some() || inferred.as_ref().map(|(_, m, _)| *m).unwrap_or_else(|| {
                         arg.contains("&") && arg.contains("::")
                             && (arg.contains("(") || arg.contains("function") || arg.contains("lambda")
                                 || arg.contains("+") || arg.contains("[]") || arg.contains("{"))
@@ -676,7 +724,17 @@ pub fn parse_source(source: &str) -> Result<Api> {
                                 result: "any".into(),
                             })
                         };
-                        if let Some((ret, _, params)) = inferred {
+                        if let Some(sig) = &lambda_sig {
+                            if fm.result == "any" { fm.result = subst(ast.resolve_alias(&sig.result)); }
+                            if fm.params.iter().any(|p| p.ty == "any") {
+                                fm.params = sig.params.iter().map(|(n, t)| Param {
+                                    name: n.clone(), ty: subst(ast.resolve_alias(t)), optional: false,
+                                }).collect();
+                                if fm.params.first().map(|p| p.ty == name).unwrap_or(false) {
+                                    fm.params.remove(0);
+                                }
+                            }
+                        } else if let Some((ret, _, params)) = inferred {
                             if fm.result == "any" { fm.result = subst(ret); }
                             if fm.params.iter().any(|p| p.ty == "any") {
                                 fm.params = params.into_iter().map(|(n, t)| Param {
@@ -1116,5 +1174,26 @@ mod namespace_overload_tests {
         let calc2: Vec<_> = api.functions.iter().filter(|f| f.name == "calc2").collect();
         assert_eq!(calc2.len(), 2);
         assert_eq!(calc2.last().unwrap().params[0].ty, "int");
+    }
+}
+
+#[cfg(test)]
+mod enum_and_lambda_tests {
+    use super::*;
+
+    #[test]
+    fn enum_lambda_member_and_multi_declarator_fields() {
+        let src = include_str!("../examples/ts_probe/enum_and_lambda.cpp");
+        let api = parse_source(src).unwrap();
+        let vec = api.types.iter().find(|t| t.name == "Vec3").unwrap();
+        assert_eq!(vec.fields.len(), 3);
+        assert!(vec.fields.iter().all(|f| f.ty == "double"));
+        let len = vec.methods.iter().find(|f| f.name == "len").unwrap();
+        assert_eq!(len.result, "double");
+        assert_eq!(len.params.len(), 0);
+        let fast = api.constants.iter().find(|c| c.name == "Mode.Fast").unwrap();
+        assert_eq!(fast.value, "1");
+        let slow = api.constants.iter().find(|c| c.name == "Mode.Slow").unwrap();
+        assert_eq!(slow.value, "10");
     }
 }

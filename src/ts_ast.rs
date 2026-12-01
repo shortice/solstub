@@ -96,7 +96,11 @@ fn collect(node: Node, src: &[u8], db: &mut AstDb) {
                     let mut sig = if is_fn {
                         function_signature(member, src).map(|s| s.0).unwrap_or_default()
                     } else {
-                        let ty = first_type(member, src).unwrap_or_else(|| "any".into());
+                        let mut cur2 = member.walk();
+                        let ty = member.children(&mut cur2)
+                            .find(|n| is_type_node(n.kind()))
+                            .map(|n| text(n, src))
+                            .unwrap_or_else(|| "any".into());
                         let mut s = crate::cpp_signature::Signature::default();
                         s.result = ty;
                         s
@@ -128,11 +132,6 @@ fn child<'a>(node: Node<'a>, kind: &str, src: &[u8]) -> Option<String> {
     found
 }
 
-fn first_type(node: Node, src: &[u8]) -> Option<String> {
-    let mut cur = node.walk();
-    let found = node.children(&mut cur).find(|n| is_type_node(n.kind())).map(|n| text(n, src));
-    found
-}
 
 fn find_identifier(node: Node) -> Option<Node> {
     if matches!(node.kind(), "identifier" | "field_identifier") { return Some(node); }

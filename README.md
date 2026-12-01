@@ -244,3 +244,30 @@ lua["calc"] = sol::overload(
 
 The generated stub uses the first signature as canonical and emits the
 remaining ones as `---@overload`.
+
+### Enums, multi-declarator fields and member lambdas
+
+```cpp
+enum class Mode { Fast = 1, Slow = 10 };
+
+struct Vec3 { double x, y, z; };
+
+lua.new_enum<Mode>("Mode",
+  "Fast", Mode::Fast,
+  "Slow", Mode::Slow);
+
+lua.new_usertype<Vec3>("Vec3",
+  "x", &Vec3::x,
+  "y", &Vec3::y,
+  "z", &Vec3::z,
+  "len", [](const Vec3& v) { return 3.0; });
+```
+
+The generator:
+
+- reads explicit enum values from the C++ `enum class`;
+- infers `double` for every field in `double x, y, z;`;
+- treats a member lambda as a method and infers its return type;
+- removes the leading `self` parameter when the lambda already takes the
+  userdata type.
+
