@@ -271,3 +271,18 @@ The generator:
 - removes the leading `self` parameter when the lambda already takes the
   userdata type.
 
+
+### Registration variants
+
+The parser now also handles:
+
+- `lua.set("name", value)` constants, with type inferred from the literal;
+- nested tables such as `lua["cfg"]["width"] = 800`;
+- `sol::overload(&free1, &free2)` using resolved free-function signatures;
+- `sol::constructors<Foo(), Foo(int)>()` -> `Foo.new(...)` overloads;
+- default arguments such as `int times = 1`;
+- non-static no-arg methods (`void reset() {}`) are not mistaken for static
+  functions.
+
+An infinite loop in `quoted_after` on unquoted tokens was also fixed.
+

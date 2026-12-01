@@ -161,7 +161,7 @@ fn quoted_after(text: &str, marker: &str) -> Option<String> {
         let mut rest = text[pos..].trim_start();
         if marker.is_empty() {
             rest = rest.trim_start_matches(|c: char| c != '"' && c != '\'');
-        } else if marker == "new_usertype<" || marker == "new_enum<" {
+        } else if marker == "new_usertype<" || marker == "new_enum<" || marker == ".set(" {
             rest = rest.trim_start_matches(|c: char| c != '"' && c != '\'');
         }
         if let Some(quote) = rest.chars().next() {
@@ -171,6 +171,7 @@ fn quoted_after(text: &str, marker: &str) -> Option<String> {
                 }
             }
         }
+        if pos <= search { break; }
         search = pos;
     }
     None
@@ -539,7 +540,15 @@ pub fn parse_source(source: &str) -> Result<Api> {
                 j += 1;
             }
             let arg_text = block.split_once("set_function(").map(|(_, r)| r).unwrap_or("");
-            let sigs = crate::cpp_signature::lambda_signatures(arg_text);
+            let mut sigs = crate::cpp_signature::lambda_signatures(arg_text);
+            if sigs.is_empty() {
+                for fname in crate::cpp_signature::overload_function_names(arg_text) {
+                    if let Some(sig) = crate::cpp_signature::free_function(source, &fname)
+                        .or_else(|| ast.functions.get(&fname).cloned()) {
+                        sigs.push(sig);
+                    }
+                }
+            }
             let sigs = if sigs.is_empty() {
                 crate::cpp_signature::free_function(source, &name)
                     .or_else(|| ast.functions.get(&name).cloned())
@@ -674,6 +683,29 @@ pub fn parse_source(source: &str) -> Result<Api> {
             }
             member_comments.clear();
             let args_text = block.split_once('(').map(|(_, s)| s).unwrap_or("");
+            if let Some(ctor_pos) = block.find("sol::constructors<") {
+                let after = &block[ctor_pos + "sol::constructors<".len()..];
+                if let Some(end) = after.find(">") {
+                    for ctor in split_args(&after[..end]) {
+                        let ctor = ctor.trim();
+                        let inner = ctor.strip_prefix(&format!("{}(", cpp_type.rsplit("::").next().unwrap_or(&cpp_type)))
+                            .or_else(|| ctor.find('(').map(|i| &ctor[i + 1..]))
+                            .unwrap_or("")
+                            .trim_end_matches(')');
+                        let params = crate::cpp_signature::parse_params(inner)
+                            .into_iter().map(|(n, t)| Param {
+                                name: n, ty: ast.resolve_alias(&t), optional: false,
+                            }).collect();
+                        api.functions.push(Function {
+                            name: format!("{}.new", name),
+                            params,
+                            result: name.clone(),
+                            doc: String::new(),
+                            method: false,
+                        });
+                    }
+                }
+            }
             let args = split_args(args_text.trim_end_matches(')'));
             let mut expect_key: Option<String> = None;
             let mut seen_name = false;
@@ -697,7 +729,8 @@ pub fn parse_source(source: &str) -> Result<Api> {
                             t.replace("<T>", &template_arg.clone().map(|a| format!("<{}>", a)).unwrap_or_else(|| "<T>".into()))
                         }
                     };
-                    let member_hint = arg.rsplit_once("::").map(|(_, m)| m.trim());
+                    let member_hint = arg.rsplit_once("::")
+                        .map(|(_, m)| crate::cpp_signature::clean_member(m));
                     let lookup_type = cpp_type.rsplit("::").next().unwrap_or(&cpp_type).to_owned();
                     let inferred = member_hint.and_then(|m| {
                         crate::cpp_signature::class_member(source, &lookup_type, m)
@@ -707,8 +740,12 @@ pub fn parse_source(source: &str) -> Result<Api> {
                     let lambda_sig = if arg.trim_start().starts_with('[') || arg.contains("[](") {
                         crate::cpp_signature::lambda_signature(arg)
                     } else { None };
-                    let is_static = inferred.as_ref()
-                        .map(|(_, m, ps)| *m && ps.is_empty()).unwrap_or(false);
+                    let is_static = member_hint.map(|m| {
+                        source.lines().any(|line| {
+                            let l = line.trim();
+                            l.contains("static") && crate::cpp_signature::find_word(l, m).is_some()
+                        })
+                    }).unwrap_or(false);
                     let is_method = lambda_sig.is_some() || inferred.as_ref().map(|(_, m, _)| *m).unwrap_or_else(|| {
                         arg.contains("&") && arg.contains("::")
                             && (arg.contains("(") || arg.contains("function") || arg.contains("lambda")
@@ -760,7 +797,8 @@ pub fn parse_source(source: &str) -> Result<Api> {
                             });
                         }
                     } else {
-                        let inferred_ty = arg.rsplit_once("::").map(|(_, m)| m.trim())
+                        let inferred_ty = arg.rsplit_once("::")
+                            .map(|(_, m)| crate::cpp_signature::clean_member(m))
                             .and_then(|m| {
                                 crate::cpp_signature::class_member(source, &lookup_type, m)
                                     .or_else(|| ast.class_member(&lookup_type, m).map(|s| (s.result, !s.params.is_empty(), s.params)))
@@ -824,6 +862,23 @@ pub fn parse_source(source: &str) -> Result<Api> {
                     pending = PendingComments::default();
                     continue;
                 }
+            }
+        }
+        // lua.set("name", value) — constant registration.
+        if let Some(name) = quoted_after(trimmed, ".set(") {
+            let value = trimmed.split_once(".set(").and_then(|(_, r)| r.rsplit_once(','))
+                .map(|(_, v)| v.trim().trim_end_matches(';').trim().trim_end_matches(')').trim())
+                .unwrap_or("nil");
+            if !value.contains("function") && !value.contains("[]") && !value.contains("overload") {
+                let meta = pending.take_field(&name, &crate::cpp_signature::infer_type(value));
+                constants.push(Constant {
+                    name,
+                    ty: meta.ty,
+                    value: crate::cpp_signature::constant_value(value),
+                    doc: meta.doc,
+                });
+                pending = PendingComments::default();
+                continue;
             }
         }
         // table["X"] = value; table may be `state`, `lua`, or a nested sol table.
@@ -1195,5 +1250,29 @@ mod enum_and_lambda_tests {
         assert_eq!(fast.value, "1");
         let slow = api.constants.iter().find(|c| c.name == "Mode.Slow").unwrap();
         assert_eq!(slow.value, "10");
+    }
+}
+
+#[cfg(test)]
+mod registration_variants_tests {
+    use super::*;
+
+    #[test]
+    fn sets_function_overloads_constructors_and_default_args() {
+        let src = include_str!("../examples/ts_probe/registrations.cpp");
+        let api = parse_source(src).unwrap();
+        let answer = api.constants.iter().find(|c| c.name == "answer").unwrap();
+        assert_eq!(answer.ty, "int");
+        assert_eq!(answer.value, "42");
+        let ctors: Vec<_> = api.functions.iter().filter(|f| f.name == "Foo.new").collect();
+        assert_eq!(ctors.len(), 2);
+        let greet = api.functions.iter().find(|f| f.name == "greet").unwrap();
+        assert_eq!(greet.params.len(), 2);
+        assert_eq!(greet.params[1].name, "times");
+        assert_eq!(greet.params[1].ty, "int");
+        let reset = api.types[0].methods.iter().find(|f| f.name == "reset").unwrap();
+        assert_eq!(reset.params.len(), 0);
+        let over: Vec<_> = api.functions.iter().filter(|f| f.name == "pick").collect();
+        assert_eq!(over.len(), 2);
     }
 }

@@ -190,6 +190,7 @@ fn infer_return(body: &str) -> Option<String> {
 pub fn parse_params(text: &str) -> Vec<(String, String)> {
     split_top(text).into_iter().filter_map(|p| {
         let p = p.trim();
+        let p = p.split_once('=').map(|(l, _)| l.trim()).unwrap_or(p);
         if p.is_empty() || p == "void" { return None; }
         if p.starts_with("sol::") && p.contains("state") { return None; }
         let (ty, name) = if let Some((a, b)) = p.rsplit_once(|c: char| c.is_whitespace()) {
@@ -200,7 +201,7 @@ pub fn parse_params(text: &str) -> Vec<(String, String)> {
             }
             (ty, b.trim().trim_start_matches('&').to_owned())
         } else {
-            ("any".into(), p.to_owned())
+            (p.trim_start_matches("struct ").trim_start_matches("class ").to_owned(), "arg".into())
         };
         Some((name, ty))
     }).collect()
@@ -222,11 +223,11 @@ fn split_top(text: &str) -> Vec<&str> {
     out
 }
 
-fn clean_member(s: &str) -> &str {
+pub fn clean_member(s: &str) -> &str {
     s.trim().trim_end_matches(|c: char| c == ';' || c == ')' || c == ',' || c == '}').trim()
 }
 
-fn find_word(line: &str, name: &str) -> Option<usize> {
+pub fn find_word(line: &str, name: &str) -> Option<usize> {
     let mut start = 0;
     while let Some(pos) = line[start..].find(name) {
         let idx = start + pos;
@@ -296,4 +297,42 @@ pub fn enum_values(source: &str, name: &str) -> std::collections::HashMap<String
         break;
     }
     out
+}
+
+/// Function names referenced by `sol::overload(&one, &two, ...)`.
+pub fn overload_function_names(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let Some(start) = text.find("sol::overload") else { return out; };
+    let after = &text[start + "sol::overload".len()..];
+    let Some(open) = after.find('(') else { return out; };
+    let inner = &after[open + 1..];
+    let mut depth = 1i32;
+    let mut end = inner.len();
+    for (i, c) in inner.char_indices() {
+        match c { '(' => depth += 1, ')' => { depth -= 1; if depth == 0 { end = i; break; } }, _ => {} }
+    }
+    for part in split_top(&inner[..end]) {
+        let token = part.trim().trim_start_matches('&').trim();
+        let name = token.split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or("");
+        if !name.is_empty() { out.push(name.to_owned()); }
+    }
+    out
+}
+
+/// Guess a C++ type from an expression, used for simple `lua.set` constants.
+pub fn infer_type(value: &str) -> String {
+    let v = value.trim();
+    if v.parse::<i64>().is_ok() { "int".into() }
+    else if v.parse::<f64>().is_ok() { "double".into() }
+    else if v == "true" || v == "false" { "bool".into() }
+    else if v.starts_with('"') { "std::string".into() }
+    else { "any".into() }
+}
+
+/// Literal value for a constant registration.
+pub fn constant_value(value: &str) -> String {
+    let v = value.trim().trim_end_matches(';').trim();
+    if let Some(pos) = v.rfind(',') {
+        v[pos + 1..].trim().trim_end_matches(')').trim().to_owned()
+    } else { v.to_owned() }
 }
