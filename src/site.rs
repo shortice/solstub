@@ -91,21 +91,34 @@ no runtime instrumentation and no manual stub editing.</p>
     write_page(out, "cli.html", "CLI", &cli)?;
 
     let guide = format!(r#"
-<h2>End-to-end workflow</h2>
-<ol>
-<li>Keep your sol2 registrations in ordinary C++ files.</li>
-<li>Run <code>solstub from-cpp src/host.cpp api.lua --module my_game</code>.</li>
-<li>Point LuaLS at <code>api.lua</code> (or copy it into your Lua project).</li>
-</ol>
-<h2>Type mapping</h2>
+<h2>The idea</h2>
+<p>You keep writing normal sol2 registrations in C++. solstub reads those files,
+figures out what Lua sees, and writes a LuaLS <code>.lua</code> stub. The stub gives
+completion and diagnostics in Lua editors without running the game or modifying C++.</p>
+<h2>Start with one file</h2>
+<p>Here is a complete, small host. Pay attention to the comments on the right: every
+C++ registration has a direct Lua counterpart.</p>
+<h3>C++ input</h3><pre>{}</pre>
+<h3>Generated Lua stub</h3><pre>{}</pre>
+<h3>Line by line</h3>{}
+<h2>One feature at a time</h2>
+<p>Each chapter below explains what the C++ code means and what solstub writes for Lua.</p>
+"#, esc(docs::START_CPP), esc(docs::START_LUA), table(docs::START_NOTES));
+    let mut guide = guide;
+    for (title, what, cpp, lua) in docs::GUIDE_SECTIONS {
+        let _ = writeln!(guide, "<div class=\"card\"><h3>{}</h3><p>{}</p><h4>C++</h4><pre>{}</pre><h4>Lua stub</h4><pre>{}</pre></div>", esc(title), esc(what), esc(cpp), esc(lua));
+    }
+    let _ = write!(guide, r#"
+<h2>Types you get for free</h2>
 {}
-<h2>Annotation tags in comments</h2>
-<p><code>/// @param name TYPE</code>, <code>/// @return TYPE</code>,
-<code>/// @type TYPE</code> and <code>/// @readonly</code> override inferred types.</p>
-<h2>Known limitations</h2>
+<h2>When inference is not enough</h2>
+<p>Add <code>/// @param name TYPE</code>, <code>/// @return TYPE</code>,
+<code>/// @type TYPE</code> or <code>/// @readonly</code> above a registration. See chapter 9.</p>
+<h2>Limits to keep in mind</h2>
 {}
-<p>See <a href="recipes.html">recipes</a> for every supported registration form and
-<a href="compile-commands.html">include resolution</a> for multi-file projects.</p>
+<p>Next: <a href="tutorial.html">repeat the walkthrough</a>,
+<a href="recipes.html">copy a recipe</a>, or
+<a href="compile-commands.html">set up include resolution</a>.</p>
 "#, table(docs::TYPE_MAP), table(docs::LIMITATIONS));
     write_page(out, "guide.html", "Guide", &guide)?;
 
@@ -146,8 +159,11 @@ mod tests {
             assert!(dir.join(name).exists(), "missing {}", name);
         }
         let recipe = std::fs::read_to_string(dir.join("recipes.html")).unwrap();
-        assert!(recipe.contains("sol::property"));
-        assert!(recipe.contains("sol::constructors"));
+        assert!(recipe.contains("sol::readonly"));
+        assert!(recipe.contains("new_usertype"));
+        let guide = std::fs::read_to_string(dir.join("guide.html")).unwrap();
+        assert!(guide.contains("One feature at a time"));
+        assert!(guide.contains("10. Macros and assignment style"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
