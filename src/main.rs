@@ -1,5 +1,6 @@
 mod cpp_parse;
 mod cpp_signature;
+mod ts_ast;
 mod generate;
 mod model;
 mod types;

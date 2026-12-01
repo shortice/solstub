@@ -483,11 +483,13 @@ fn collect_cpp_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) -
 
 pub fn parse_source(source: &str) -> Result<Api> {
     let lines = code_lines(source);
+    let ast = crate::ts_ast::AstDb::parse(source);
     let mut api = Api { module: source_module(path_stub()), ..Api::default() };
     let mut pending = PendingComments::default();
     let mut current_type: Option<String> = None;
     let mut fun_meta: BTreeMap<String, FunMeta> = BTreeMap::new();
     let mut table_functions: Vec<(String, String)> = Vec::new();
+    let mut explicit_overloads: Vec<Function> = Vec::new();
     let mut constants: Vec<Constant> = Vec::new();
     let mut member_meta: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
 
@@ -527,11 +529,43 @@ pub fn parse_source(source: &str) -> Result<Api> {
             continue;
         }
         if let Some(name) = quoted_after(trimmed, "set_function(") {
+            let mut doc_backup = pending.clone();
             let mut meta = pending.take_fun(&name);
-            let arg_text = trimmed.split_once("set_function(").map(|(_, r)| r).unwrap_or("");
-            let sig = crate::cpp_signature::lambda_signature(arg_text)
-                .or_else(|| crate::cpp_signature::free_function(source, &name));
-            if let Some(sig) = sig { apply_fun_signature(&mut meta, &sig); }
+            let mut block = trimmed.to_owned();
+            let mut j = idx + 1;
+            while !block_closed(&block) && j < lines.len() {
+                block.push(' ');
+                block.push_str(lines[j].trim());
+                j += 1;
+            }
+            let arg_text = block.split_once("set_function(").map(|(_, r)| r).unwrap_or("");
+            let sigs = crate::cpp_signature::lambda_signatures(arg_text);
+            let sigs = if sigs.is_empty() {
+                crate::cpp_signature::free_function(source, &name)
+                    .or_else(|| ast.functions.get(&name).cloned())
+                    .into_iter().collect()
+            } else { sigs };
+            let mut resolved_sigs = Vec::new();
+            for sig in &sigs {
+                resolved_sigs.push(crate::cpp_signature::Signature {
+                    params: sig.params.iter().map(|(n, t)| (n.clone(), ast.resolve_alias(t))).collect(),
+                    result: ast.resolve_alias(&sig.result),
+                });
+            }
+            if let Some(first) = resolved_sigs.first() {
+                apply_fun_signature(&mut meta, first);
+                for extra in resolved_sigs.iter().skip(1) {
+                    let mut extra_meta = doc_backup.take_fun(&name);
+                    apply_fun_signature(&mut extra_meta, extra);
+                    explicit_overloads.push(Function {
+                        name: name.clone(),
+                        params: extra_meta.params,
+                        result: extra_meta.result,
+                        doc: extra_meta.doc,
+                        method: false,
+                    });
+                }
+            }
             fun_meta.insert(name.clone(), meta);
             api.functions.push(Function {
                 name,
@@ -619,8 +653,11 @@ pub fn parse_source(source: &str) -> Result<Api> {
                         }
                     };
                     let member_hint = arg.split_once("::").map(|(_, m)| m.trim());
-                    let inferred = member_hint
-                        .and_then(|m| crate::cpp_signature::class_member(source, &cpp_type, m));
+                    let inferred = member_hint.and_then(|m| {
+                        crate::cpp_signature::class_member(source, &cpp_type, m)
+                            .or_else(|| ast.class_member(&cpp_type, m)
+                                .map(|s| (s.result, !s.params.is_empty(), s.params)))
+                    });
                     let is_static = inferred.as_ref()
                         .map(|(_, m, ps)| *m && ps.is_empty()).unwrap_or(false);
                     let is_method = inferred.as_ref().map(|(_, m, _)| *m).unwrap_or_else(|| {
@@ -665,7 +702,11 @@ pub fn parse_source(source: &str) -> Result<Api> {
                         }
                     } else {
                         let inferred_ty = arg.split_once("::").map(|(_, m)| m.trim())
-                            .and_then(|m| crate::cpp_signature::class_member(source, &cpp_type, m).map(|(t, _, _)| subst(t)))
+                            .and_then(|m| {
+                                crate::cpp_signature::class_member(source, &cpp_type, m)
+                                    .or_else(|| ast.class_member(&cpp_type, m).map(|s| (s.result, !s.params.is_empty(), s.params)))
+                                    .map(|(t, _, _)| subst(ast.resolve_alias(&t)))
+                            })
                             .unwrap_or_else(|| "any".into());
                         let fm = if let Some(comments) = member_meta.remove(&key) {
                             let mut m = FieldMeta::from_lines(&comments, &key, &inferred_ty);
@@ -728,7 +769,8 @@ pub fn parse_source(source: &str) -> Result<Api> {
                 let mut meta = pending.take_fun(&name);
                 let arg_text = trimmed.split_once(".set_function(").map(|(_, r)| r).unwrap_or("");
                 let sig = crate::cpp_signature::lambda_signature(arg_text)
-                    .or_else(|| crate::cpp_signature::free_function(source, &name));
+                    .or_else(|| crate::cpp_signature::free_function(source, &name))
+                    .or_else(|| ast.functions.get(&name).cloned());
                 if let Some(sig) = sig { apply_fun_signature(&mut meta, &sig); }
                 let prefix = trimmed.split(".set_function").next().unwrap_or("table").trim();
                 table_functions.push((format!("{}.{}", prefix, name), String::new()));
@@ -747,6 +789,7 @@ pub fn parse_source(source: &str) -> Result<Api> {
             f.doc = meta.doc.clone();
         }
     }
+    api.functions.extend(explicit_overloads);
     for (name, _) in table_functions {
         let meta = fun_meta.get(&name).cloned().unwrap_or_default();
         api.functions.push(Function {
@@ -758,8 +801,41 @@ pub fn parse_source(source: &str) -> Result<Api> {
         });
     }
     api.constants = constants;
+    dedupe_api(&mut api);
     Ok(api)
 }
+
+fn dedupe_api(api: &mut Api) {
+    let mut seen = std::collections::BTreeSet::new();
+    api.functions.retain(|f| {
+        let key = format!("{}|{}|{}", f.name,
+            f.params.iter().map(|p| p.ty.as_str()).collect::<Vec<_>>().join(","),
+            f.result);
+        seen.insert(key)
+    });
+    let mut by_name: BTreeMap<String, TypeDef> = BTreeMap::new();
+    for t in std::mem::take(&mut api.types) {
+        let entry = by_name.entry(t.name.clone()).or_insert_with(|| TypeDef {
+            name: t.name.clone(), doc: t.doc.clone(), ..TypeDef::default()
+        });
+        if entry.doc.is_empty() { entry.doc = t.doc.clone(); }
+        for f in t.fields {
+            if !entry.fields.iter().any(|e| e.name == f.name) { entry.fields.push(f); }
+        }
+        for m in t.methods {
+            let key = format!("{}|{}", m.name,
+                m.params.iter().map(|p| p.ty.as_str()).collect::<Vec<_>>().join(","));
+            if !entry.methods.iter().any(|e| format!("{}|{}", e.name,
+                e.params.iter().map(|p| p.ty.as_str()).collect::<Vec<_>>().join(",")) == key) {
+                entry.methods.push(m);
+            }
+        }
+    }
+    api.types = by_name.into_values().collect();
+    let mut seen_const = std::collections::BTreeSet::new();
+    api.constants.retain(|c| seen_const.insert(c.name.clone()));
+}
+
 
 fn block_closed(text: &str) -> bool {
     let mut paren = 0i32;
@@ -948,5 +1024,26 @@ mod compile_commands_template_tests {
         let kind = api.functions.iter().find(|f| f.name == "MemInt.kind").unwrap();
         assert_eq!(kind.result, "std::string");
         assert!(!kind.method);
+    }
+}
+
+#[cfg(test)]
+mod tree_sitter_integration_tests {
+    use super::*;
+
+    #[test]
+    fn typedef_alias_overload_and_dedupe() {
+        let src = include_str!("../examples/ts_probe/sample.cpp");
+        let api = parse_source(src).unwrap();
+        let over: Vec<_> = api.functions.iter().filter(|f| f.name == "over").collect();
+        assert_eq!(over.len(), 2);
+        let greet = api.functions.iter().find(|f| f.name == "greet").unwrap();
+        assert_eq!(greet.params[0].ty, "std::string");
+
+        let dedup = include_str!("../examples/ts_probe/dedupe.cpp");
+        let api = parse_source(dedup).unwrap();
+        assert_eq!(api.functions.iter().filter(|f| f.name == "twice").count(), 1);
+        assert_eq!(api.types.iter().filter(|t| t.name == "Box").count(), 1);
+        assert_eq!(api.types[0].fields[0].ty, "int");
     }
 }

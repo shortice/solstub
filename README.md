@@ -192,3 +192,29 @@ solstub from-cpp src/host.cpp app.lua --dry-run
 solstub from-cpp src/host.cpp app.lua --stdout --header-note 'Custom note'
 ```
 
+
+## tree-sitter AST, typedef/using, overloads and deduplication
+
+C++ facts are now read with `tree-sitter` + `tree-sitter-cpp` through
+`src/ts_ast.rs`. This provides a real C++ parse tree for:
+
+- `typedef` / `using` aliases (`typedef int MyInt;`, `using Str = std::string;`);
+- free function definitions;
+- struct/class field and method signatures.
+
+Registration extraction remains in `cpp_parse.rs`, but it consults the AST for
+types and signatures. `compile_commands.json` is still used as the source of
+include paths.
+
+`s ol::overload(...)` registrations are expanded into several LuaLS overload
+signatures:
+
+```cpp
+lua.set_function("over", sol::overload(
+    [](int x) { return x; },
+    [](std::string s) { return s; }));
+```
+
+Repeated registrations of the same function/type/constant are de-duplicated,
+including definitions coming from several discovered files.
+

@@ -26,9 +26,32 @@ pub fn lambda_signature(text: &str) -> Option<Signature> {
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| {
             let body = tail.find('{').map(|i| &tail[i + 1..]).unwrap_or("");
-            infer_return(body).unwrap_or_else(|| "void".into())
+            infer_return(body).unwrap_or_else(|| {
+                let body_trim = body.trim();
+                for (n, t) in &params {
+                    if body_trim.starts_with(&format!("return {}", n)) {
+                        return t.clone();
+                    }
+                }
+                "void".into()
+            })
         });
     Some(Signature { params, result })
+}
+
+/// All lambda signatures in a `sol::overload(...)` argument list.
+pub fn lambda_signatures(text: &str) -> Vec<Signature> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(pos) = rest.find('[') {
+        if let Some(sig) = lambda_signature(&rest[pos..]) {
+            out.push(sig);
+            rest = &rest[pos + 1..];
+        } else {
+            rest = &rest[pos + 1..];
+        }
+    }
+    out
 }
 
 /// Find a free function definition such as `int clamp(int v, int lo, int hi) { ... }`.
@@ -147,7 +170,7 @@ fn infer_return(body: &str) -> Option<String> {
     None
 }
 
-fn parse_params(text: &str) -> Vec<(String, String)> {
+pub fn parse_params(text: &str) -> Vec<(String, String)> {
     split_top(text).into_iter().filter_map(|p| {
         let p = p.trim();
         if p.is_empty() || p == "void" { return None; }
