@@ -276,7 +276,6 @@ mod tests {
 mod adversarial_tests {
     use super::*;
     use crate::model::{Constant, Field, Function, Param, TypeDef};
-    use std::fs;
 
     fn p(name: &str, ty: &str, optional: bool) -> Param {
         Param { name: name.into(), ty: ty.into(), optional }
@@ -349,13 +348,5 @@ mod adversarial_tests {
         assert!(out.contains("A.B.C.D = 7"));
     }
 
-    #[test]
-    fn checked_in_adversarial_fixtures_match_generator() {
-        for name in ["edge_cases", "empty_module"] {
-            let json = fs::read_to_string(format!("tests/adversarial/{}.json", name)).unwrap();
-            let api = Api::from_json(&json).unwrap();
-            let out = generate(&api, &GenOptions::default());
-            assert_eq!(out, fs::read_to_string(format!("tests/adversarial/{}.lua", name)).unwrap());
-        }
-    }
+
 }

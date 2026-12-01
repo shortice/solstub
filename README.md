@@ -1,94 +1,82 @@
 # solstub
 
-Generate [LuaLS](https://github.com/LuaLS/lua-language-server) `.lua` stubs from a **live** `sol2` API. Instead of parsing C++ source or Lua scripts, solstub asks the C++ host to dump the registrations that actually exist in `sol::state`.
+Generate [LuaLS](https://github.com/LuaLS/lua-language-server) `.lua` stubs from ordinary C++ `sol2` registration code. solstub reads the source with a tree-sitter backed Rust parser; no runtime instrumentation is required.
 
 ## Repository layout
 
-- `src/` — Rust CLI and JSON → LuaLS generator.
-- `cpp/solstub_bridge.hpp` — header-only C++ bridge (include after `sol/sol.hpp`).
-- `examples/host_api_dump.cpp` — complete C++ host example using a usertype, overloaded function, constants and nested tables.
-- `tests/cpp/smoke.cpp` — minimal C++ smoke test.
-- `tests/cpp/vendor/` — Lua 5.4 sources used by the C++ tests only.
+- `src/` — Rust CLI, parser and LuaLS generator.
+- `examples/` — plain C++ sol2 registration examples and generated stubs.
+- `tests/` — Rust unit/integration tests.
 
-## Workflow
+## Quick start
 
-1. In the C++ host, call `solstub::describe()` **after all API registration**:
+solstub reads ordinary C++ sol2 registration code directly. No runtime instrumentation is required.
+
+1. Write a normal sol2 host registration file:
 
 ```cpp
 #include <sol/sol.hpp>
-#include "solstub_bridge.hpp"
 
-sol::state state;
-state.open_libraries(sol::lib::base);
-state.set_function("hello", [] { return "world"; });
+struct Counter {
+  int value = 0;
+  void add(int n) { value += n; }
+};
 
-solstub::Options opts;
-opts.module = "my_game";
-opts.globals = {"hello"};             // whitelist to skip Lua standard library
-opts.params["hello"] = {};           // optional: C++ parameter names are lost
-opts.results["hello"] = "std::string";
-opts.docs["hello"] = "Returns a greeting";
-// sol2 stores usertype properties and methods both as C functions; mark
-// methods explicitly when documenting usertypes.
-opts.usertype_methods.insert("Counter.add");
-solstub::describe(state, "api.json", opts);
+void register_api(sol::state& lua) {
+  lua.new_usertype<Counter>("Counter",
+    "value", &Counter::value,
+    "add", &Counter::add);
+
+  lua.set_function("hello", [] { return std::string("world"); });
+  lua["MAX"] = 42;
+}
 ```
 
-2. Generate stubs:
+2. Generate LuaLS stubs:
 
 ```bash
-cargo run -- generate api.json api.lua
-cargo run -- check api.json
+cargo run -- from-cpp src/host.cpp api.lua --module my_game
 ```
 
-3. Point LuaLS at `api.lua` (or copy it into your Lua project) for completion and diagnostics.
+3. Point LuaLS at `api.lua` (or copy it into your Lua project) for completion
+   and diagnostics.
 
-## What the bridge reports
+## What `from-cpp` understands
 
-- Functions registered in global tables.
-- Usertype methods/fields from sol2's registry metatables.
-- Constants and nested-table values.
-- Documentation and C++ type strings supplied via `Options`.
+- Global functions from `set_function`, `lua["name"] = ...` and macro wrappers.
+- Usertypes, fields, methods, mutable/read-only properties and inheritance.
+- `sol::overload`, `sol::factories`, `sol::constructors`, default arguments.
+- Constants, nested tables, enums, aliases and qualified names.
+- Multiple C++ files with quoted includes and `compile_commands.json` roots.
 
-Because Lua does not retain C++ parameter names or signatures, use `Options` for precise annotations. C++ types are mapped to LuaLS types by `src/types.rs` (`int → integer`, `std::string → string`, `std::vector<T> → T[]`, `std::optional<T> → T|nil`, etc.).
-
-## Example
-
-See `examples/host_api_dump.cpp` for an annotated host, and `tests/cpp/smoke.json` for the JSON emitted by the smoke test. The generated Lua starts with `---@meta`, then `---@class` blocks for usertypes, function declarations with overload annotations, and constant assignments.
+Types are inferred from C++ where possible, then mapped to LuaLS types by
+`src/types.rs` (`int → integer`, `float → number`, `std::string → string`,
+`std::vector<T> → T[]`, `std::optional<T> → T|nil`, etc.).
 
 ## Build and test
 
-Rust:
-
 ```bash
 cargo test --all-targets
+cargo run -- docs site --rustdoc
 ```
-
-C++ smoke test (from `tests/cpp`, with Lua 5.4 sources vendored here):
-
-```bash
-gcc -std=c11 -O0 -c vendor/*.c
-g++ -std=c++20 -I../../cpp -I/workspace/jila/src/external -Ivendor -O0 \
-  -o smoke smoke.cpp *.o -ldl
-./smoke smoke.json
-python3 -m json.tool smoke.json >/dev/null
-```
-
-The C++ bridge is tested against the sol2 3.5 single header vendored in Jila.
 
 ## Limitations
 
-- Overloads collapse into one LuaLS function with `---@overload` annotations because sol2 stores them behind one C function.
-- Variadic Lua functions are represented by a generic `arg1` parameter unless metadata is provided.
-- Complex custom C++ types not listed in `src/types.rs` are passed through as LuaLS names.
-- sol2 usertype properties and methods are both C functions; use `Options::usertype_methods` to distinguish them.
-- Without explicit `field_types`, an undocumented usertype member is emitted as a generic `any` field rather than a fake callable signature.
+- This is a syntactic parser backed by tree-sitter, not a C++ compiler.
+- Preprocessor macros are only expanded for simple one-argument registration
+  wrappers; arbitrary conditional compilation is not evaluated.
+- Complex custom C++ types not listed in `src/types.rs` are passed through as
+  LuaLS names.
+- Overloads collapse into one LuaLS function with `---@overload` annotations.
+- Variadic Lua functions are represented by generic `arg1` parameters unless
+  comment tags provide metadata.
+- Some sol2 registration idioms may need explicit `/// @param`, `/// @return`,
+  `/// @type` or `/// @readonly` tags.
 
-## Plain sol2 source mode (no bridge required)
+## Registration source examples
 
-If you want the C++ file to contain only sol2 registrations, use `from-cpp`.
 The C++ file does **not** include any solstub header and does **not** call
-`describe()` or create `solstub::Options`.
+custom runtime helpers.
 
 ```cpp
 // examples/plain_sol2_api.cpp

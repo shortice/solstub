@@ -1,4 +1,4 @@
-//! Mapping from C++ / bridge types to Lua + LuaLS types.
+//! Mapping from C++ types to Lua + LuaLS types.
 //!
 //! Lua has one numeric type, no unsigned/char distinctions, no bytes and no
 //! nullable primitives. This mapping mirrors what sol2 pushes to Lua.

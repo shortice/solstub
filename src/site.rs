@@ -75,7 +75,7 @@ plain C++ registration code directly with a tree-sitter backed Rust parser.</p>
 <h2>Workflow</h2>
 <ol>
 <li>Register your API with sol2.</li>
-<li>Either dump it with <code>solstub::describe()</code> and run <code>generate</code>, or run <code>from-cpp</code> directly on your C++ sources.</li>
+<li>Run <code>solstub from-cpp</code> directly on your C++ sources.</li>
 <li>Point LuaLS at the generated <code>.lua</code> file.</li>
 </ol>
 <h2>Type mapping</h2>

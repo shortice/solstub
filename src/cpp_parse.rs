@@ -1,7 +1,7 @@
 //! Lightweight parser for plain sol2 registration code.
 //!
 //! This is intentionally syntactic, not a C++ compiler. The host file must
-//! describe its API with ordinary sol2 calls; no solstub headers or macros are
+//! declare its API with ordinary sol2 calls; no runtime helpers are
 //! needed. Comments can enrich signatures:
 //!
 //!   /// Description of the function
@@ -1403,7 +1403,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_plain_sol2_without_bridge() {
+    fn parses_plain_sol2_without_runtime_helpers() {
         let src = r#"
         /// Greets a person.
         /// @param name std::string

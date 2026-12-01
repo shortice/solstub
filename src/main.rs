@@ -14,7 +14,7 @@ use clap::{Parser, Subcommand};
 use generate::GenOptions;
 
 #[derive(Debug, Parser)]
-#[command(name = "solstub", version, about = "Generate LuaLS stubs from a sol2 API dump")]
+#[command(name = "solstub", version, about = "Generate LuaLS stubs from sol2 C++ registration code")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -22,21 +22,8 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Generate .lua stubs from a JSON API dump produced by the C++ bridge.
-    Generate {
-        /// JSON file emitted by solstub::describe().
-        input: PathBuf,
-        /// Destination .lua file.
-        output: PathBuf,
-        /// Module name used in `---@meta <name>`.
-        #[arg(long)]
-        module: Option<String>,
-        /// Do not emit runtime values (class tables, constants).
-        #[arg(long)]
-        types_only: bool,
-    },
     /// Generate .lua stubs directly from a plain C++ sol2 registration file.
-    /// No solstub header, Options or describe() call is needed in the C++ file.
+    /// No custom header, options or runtime helper call is needed in the C++ file.
     FromCpp {
         /// C++ source files, directories or glob-like paths containing sol2 registrations.
         #[arg(required = true, num_args = 1..)]
@@ -83,10 +70,6 @@ enum Command {
         #[arg(long)]
         verbose: bool,
     },
-    /// Validate a JSON API dump without generating anything.
-    Check {
-        input: PathBuf,
-    },
     /// Build the documentation site into a directory (default: site).
     Docs {
         /// Output directory.
@@ -101,23 +84,6 @@ enum Command {
 fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
-        Command::Generate { input, output, module, types_only } => {
-            let text = std::fs::read_to_string(&input)
-                .with_context(|| format!("reading {}", input.display()))?;
-            let mut api = model::Api::from_json(&text)
-                .with_context(|| format!("parsing {}", input.display()))?;
-            if let Some(m) = module {
-                api.module = m;
-            }
-            let opts = GenOptions {
-                emit_values: !types_only,
-                ..GenOptions::default()
-            };
-            let lua = generate::generate(&api, &opts);
-            std::fs::write(&output, &lua)
-                .with_context(|| format!("writing {}", output.display()))?;
-            println!("wrote {} ({} bytes)", output.display(), lua.len());
-        }
         Command::FromCpp {
             input, output, module, types_only, header_note, include_dirs,
             excludes, dry_run, stdout, verbose,
@@ -154,18 +120,6 @@ fn main() -> Result<()> {
             site::build(&out)?;
             if rustdoc { site::build_rustdoc(&out)?; }
             println!("wrote documentation site to {}", out.display());
-        }
-        Command::Check { input } => {
-            let text = std::fs::read_to_string(&input)
-                .with_context(|| format!("reading {}", input.display()))?;
-            let api = model::Api::from_json(&text)
-                .with_context(|| format!("parsing {}", input.display()))?;
-            println!(
-                "ok: {} functions, {} types, {} constants",
-                api.functions.len(),
-                api.types.len(),
-                api.constants.len()
-            );
         }
     }
     Ok(())
@@ -228,15 +182,5 @@ mod cli_tests {
         assert!(matches!(cli.command, Command::CheckCpp { .. }));
     }
 
-    #[test]
-    fn parse_generate() {
-        let cli = Cli::try_parse_from([
-            "solstub", "generate", "api.json", "api.lua", "--module", "demo",
-        ])
-        .unwrap();
-        match cli.command {
-            Command::Generate { module, .. } => assert_eq!(module.as_deref(), Some("demo")),
-            _ => panic!("wrong command"),
-        }
-    }
+
 }
