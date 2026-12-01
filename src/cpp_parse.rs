@@ -255,8 +255,12 @@ fn code_lines(source: &str) -> Vec<String> {
     out
 }
 
-/// Parse one or more C++ files (or directories) as a single API source.
-pub fn parse_cpp_files(paths: &[std::path::PathBuf]) -> Result<Api> {
+/// Discover source files and include roots from CLI inputs.
+pub fn discover_cpp_files_with(
+    paths: &[std::path::PathBuf],
+    include_dirs: &[std::path::PathBuf],
+    excludes: &[String],
+) -> Result<(Vec<std::path::PathBuf>, Vec<std::path::PathBuf>)> {
     let mut files: Vec<std::path::PathBuf> = Vec::new();
     for path in paths {
         if path.is_dir() {
@@ -272,6 +276,7 @@ pub fn parse_cpp_files(paths: &[std::path::PathBuf]) -> Result<Api> {
     let mut roots: Vec<std::path::PathBuf> = files.iter()
         .filter_map(|p| p.parent().map(|d| d.to_path_buf()))
         .collect();
+    roots.extend(include_dirs.iter().cloned());
     // Collect include directories from CMakeLists.txt files near the inputs.
     for root in roots.clone() {
         if let Some(project) = root.ancestors().nth(2).or_else(|| root.ancestors().last()) {
@@ -363,8 +368,26 @@ pub fn parse_cpp_files(paths: &[std::path::PathBuf]) -> Result<Api> {
             }
         }
     }
+    files.retain(|f| {
+        let text = f.to_string_lossy();
+        !excludes.iter().any(|e| text.contains(e))
+    });
+    files.retain(|f| {
+        let text = f.to_string_lossy();
+        !excludes.iter().any(|e| text.contains(e))
+    });
     files.sort();
     files.dedup();
+    Ok((files, roots))
+}
+
+/// Parse one or more C++ files (or directories) with extra CLI options.
+pub fn parse_cpp_files_with(
+    paths: &[std::path::PathBuf],
+    include_dirs: &[std::path::PathBuf],
+    excludes: &[String],
+) -> Result<Api> {
+    let (files, _) = discover_cpp_files_with(paths, include_dirs, excludes)?;
     let mut combined = String::new();
     for file in files {
         let text = std::fs::read_to_string(&file)
@@ -374,6 +397,11 @@ pub fn parse_cpp_files(paths: &[std::path::PathBuf]) -> Result<Api> {
         if !combined.ends_with('\n') { combined.push('\n'); }
     }
     parse_source(&combined)
+}
+
+#[allow(dead_code)]
+pub fn parse_cpp_files(paths: &[std::path::PathBuf]) -> Result<Api> {
+    parse_cpp_files_with(paths, &[], &[])
 }
 
 fn search_basename(dir: &std::path::Path, name: &str, out: &mut Vec<std::path::PathBuf>, depth: usize) {

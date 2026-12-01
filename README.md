@@ -171,3 +171,24 @@ The generated stub uses the concrete template arguments (`integer` for
 `Mem<int>`) and emits static functions as `MemInt.kind()` rather than methods
 with `self`.
 
+
+## CLI conveniences
+
+`from-cpp` supports:
+
+- `--dry-run` — print counts instead of writing the `.lua` file.
+- `--stdout` — write the generated stub to stdout.
+- `--header-note <TEXT>` — override the generated header note.
+- `--include-dir <DIR>` — add an include path (repeatable, like `-I`).
+- `--exclude <PATTERN>` — skip files by path substring (repeatable).
+- `--verbose` — print discovered source files and include roots.
+
+`check-cpp` validates C++ sources and prints the same counts without writing
+anything:
+
+```bash
+solstub check-cpp src/host.cpp --include-dir include
+solstub from-cpp src/host.cpp app.lua --dry-run
+solstub from-cpp src/host.cpp app.lua --stdout --header-note 'Custom note'
+```
+
