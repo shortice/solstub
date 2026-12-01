@@ -160,6 +160,23 @@ CFG = CFG or {}
 CFG.width = 800"#,
     ),
     (
+        "10. Comments on the C++ function itself",
+        "You do not have to put documentation above state.set_function. Write a plain comment (/// or a /* ... */ Doxygen block) above the C++ function definition. solstub matches the &function name in the registration, copies the prose and @see, and still infers parameters and return type from the definition. A void function gets no ---@return line; @param can be omitted because int& m already says the name and type.",
+        r#"/*
+Штука что-то делает.
+
+@see MyClazz
+*/
+void m(int& m) {}
+
+void register_api(sol::state& lua) {
+    lua.set_function("m", &m);
+}"#,
+        r#"--- Штука что-то делает.
+--- @see MyClazz
+function m(m: integer) end"#,
+    ),
+    (
         "9. Annotation tags",
         "When inference is not enough, put a short /// comment right above the registration. Tags add docs and force exact C++ types.",
         r#"/// Clamps an integer.
@@ -173,7 +190,7 @@ lua.set_function("clamp", &clamp);"#,
 function clamp(value: integer, low: integer, high: integer) end"#,
     ),
     (
-        "10. Macros and assignment style",
+        "11. Macros and assignment style",
         "Many projects register through macros or split usertype setup across statements. solstub expands simple macros and attaches t[\"key\"] / t.set(...) to the existing usertype.",
         r#"#define ADD_ENUM(x) lua[#x] = x
 ADD_ENUM(FLAG_TEST);

@@ -30,6 +30,7 @@ struct FunMeta {
     doc: String,
     params: Vec<Param>,
     result: String,
+    see: Vec<String>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -55,6 +56,7 @@ impl PendingComments {
     fn take_fun(&mut self, _fallback_name: &str) -> FunMeta {
         let mut meta = FunMeta { result: "any".into(), ..FunMeta::default() };
         let mut doc = Vec::new();
+        meta.see.clear();
         for line in self.lines.drain(..) {
             let text = line.trim().trim_start_matches("///").trim_start();
             if let Some(rest) = text.strip_prefix("@param ").or_else(|| text.strip_prefix("param ")) {
@@ -67,6 +69,9 @@ impl PendingComments {
                 meta.params.push(Param { name, ty, optional });
             } else if let Some(rest) = text.strip_prefix("@return ").or_else(|| text.strip_prefix("return ")) {
                 meta.result = rest.trim().to_owned();
+            } else if let Some(rest) = text.strip_prefix("@see ").or_else(|| text.strip_prefix("see ")) {
+                let value = rest.trim().to_owned();
+                if !value.is_empty() && !meta.see.contains(&value) { meta.see.push(value); }
             } else if !text.starts_with('@') && !text.is_empty() {
                 doc.push(text.to_owned());
             }
@@ -116,6 +121,19 @@ fn apply_fun_signature(meta: &mut FunMeta, sig: &crate::cpp_signature::Signature
     }
     meta.params = params;
     meta.result = sig.result.clone();
+}
+
+/// Detect a free/member function definition and return its plain name.
+fn declared_function(source: &str, line: &str) -> Option<(String, crate::cpp_signature::Signature)> {
+    let code = line.split('{').next().unwrap_or(line).trim();
+    let open = code.find('(')?;
+    let close = code.rfind(')')?;
+    if close < open { return None; }
+    let before = code[..open].trim();
+    let last = before.rsplit(|c: char| c.is_whitespace() || c == '*' || c == '&' || c == ':').next()?;
+    if last.is_empty() || last.starts_with("if") || last.starts_with("for") || last.starts_with("while") || last.starts_with("switch") { return None; }
+    let sig = crate::cpp_signature::free_function(source, last)?;
+    Some((last.to_owned(), sig))
 }
 
 fn line_doc(text: &str) -> Option<String> {
@@ -215,7 +233,7 @@ fn code_lines(source: &str) -> Vec<String> {
             if raw.contains("*/") {
                 block_comment = false;
             }
-            out.push(String::new());
+            out.push(raw.to_owned());
             continue;
         }
         let mut in_string: Option<char> = None;
@@ -235,7 +253,8 @@ fn code_lines(source: &str) -> Vec<String> {
             } else if c == '"' || c == '\'' {
                 in_string = Some(c);
             } else if c == '/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
-                block_comment = true;
+                out.push(raw.to_owned());
+                block_comment = !raw[i + 2..].contains("*/");
                 cut = i;
                 break;
             } else if c == '/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
@@ -585,6 +604,7 @@ pub fn parse_source(source: &str) -> Result<Api> {
     let mut current_type: Option<String> = None;
     let mut usertype_vars: std::collections::HashMap<String, (String, String)> = std::collections::HashMap::new();
     let mut fun_meta: BTreeMap<String, FunMeta> = BTreeMap::new();
+    let mut function_docs: BTreeMap<String, FunMeta> = BTreeMap::new();
     let mut table_functions: Vec<(String, String)> = Vec::new();
     let mut explicit_overloads: Vec<Function> = Vec::new();
     let mut constants: Vec<Constant> = Vec::new();
@@ -631,9 +651,27 @@ pub fn parse_source(source: &str) -> Result<Api> {
         if trimmed.is_empty() {
             continue;
         }
+        // A doc comment directly above a C++ function definition is attached
+        // to that function and used when the function is registered later.
+        if !pending.lines.is_empty() {
+            if let Some((name, sig)) = declared_function(source, trimmed) {
+                let meta = FunMeta::from_lines(&pending.lines);
+                let name = name.split("::").last().unwrap_or(&name).to_owned();
+                let _ = sig;
+                function_docs.entry(name).or_insert(meta);
+            }
+        }
         if let Some(name) = quoted_after(trimmed, "set_function(") {
             let mut doc_backup = pending.clone();
             let mut meta = pending.take_fun(&name);
+            if let Some(from_decl) = function_docs.get(&name).cloned() {
+                if meta.doc.is_empty() { meta.doc = from_decl.doc.clone(); }
+                if meta.params.iter().all(|p| p.ty == "any") { meta.params = from_decl.params.clone(); }
+                if meta.result == "any" { meta.result = from_decl.result.clone(); }
+                for s in from_decl.see {
+                    if !meta.see.contains(&s) { meta.see.push(s); }
+                }
+            }
             let mut block = trimmed.to_owned();
             let mut j = idx + 1;
             while !block_closed(&block) && j < lines.len() {
@@ -707,7 +745,7 @@ pub fn parse_source(source: &str) -> Result<Api> {
                         params: extra_meta.params,
                         result: extra_meta.result,
                         doc: extra_meta.doc,
-                        method: false,
+                        method: false, see: extra_meta.see,
                     });
                 }
             }
@@ -717,7 +755,7 @@ pub fn parse_source(source: &str) -> Result<Api> {
                 params: Vec::new(),
                 result: "any".into(),
                 doc: String::new(),
-                method: false,
+                method: false, see: Vec::new(),
             });
             pending = PendingComments::default();
             continue;
@@ -874,6 +912,7 @@ pub fn parse_source(source: &str) -> Result<Api> {
                             result: name.clone(),
                             doc: String::new(),
                             method: false,
+                        see: Vec::new(),
                         });
                     }
                 }
@@ -962,7 +1001,7 @@ pub fn parse_source(source: &str) -> Result<Api> {
                             fun_meta.get(&full).cloned().unwrap_or_else(|| FunMeta {
                                 doc: String::new(),
                                 params: vec![Param { name: "arg1".into(), ty: "any".into(), optional: true }],
-                                result: "any".into(),
+                                result: "any".into(), see: Vec::new(),
                             })
                         };
                         if let Some(sig) = &lambda_sig {
@@ -989,7 +1028,7 @@ pub fn parse_source(source: &str) -> Result<Api> {
                                 params: fm.params,
                                 result: fm.result,
                                 doc: fm.doc,
-                                method: false,
+                                method: false, see: fm.see.clone(),
                             });
                         } else {
                             type_def.methods.push(Function {
@@ -997,7 +1036,7 @@ pub fn parse_source(source: &str) -> Result<Api> {
                                 params: fm.params,
                                 result: fm.result,
                                 doc: fm.doc,
-                                method: true,
+                                method: true, see: fm.see.clone(),
                             });
                         }
                     } else {
@@ -1055,6 +1094,7 @@ pub fn parse_source(source: &str) -> Result<Api> {
                             explicit_overloads.push(Function {
                                 name: name.clone(), params: em.params,
                                 result: em.result, doc: em.doc, method: false,
+                            see: Vec::new(),
                             });
                         }
                     }
@@ -1062,6 +1102,7 @@ pub fn parse_source(source: &str) -> Result<Api> {
                     api.functions.push(Function {
                         name, params: Vec::new(), result: "any".into(),
                         doc: String::new(), method: false,
+                    see: Vec::new(),
                     });
                     pending = PendingComments::default();
                     continue;
@@ -1152,6 +1193,7 @@ pub fn parse_source(source: &str) -> Result<Api> {
                             result: ast.resolve_alias(&result),
                             doc: pending.take_fun(&key).doc,
                             method: true,
+                        see: Vec::new(),
                         });
                     }
                 } else {
@@ -1266,6 +1308,7 @@ pub fn parse_source(source: &str) -> Result<Api> {
             f.params = meta.params.clone();
             f.result = meta.result.clone();
             f.doc = meta.doc.clone();
+            f.see = meta.see.clone();
         }
     }
     let mut extras_by_name: std::collections::BTreeMap<String, Vec<Function>> =
@@ -1288,7 +1331,7 @@ pub fn parse_source(source: &str) -> Result<Api> {
             params: meta.params,
             result: if meta.result.is_empty() { "any".into() } else { meta.result },
             doc: meta.doc,
-            method: false,
+            method: false, see: meta.see,
         });
     }
     api.constants = constants;
@@ -1692,5 +1735,33 @@ mod macro_registration_tests {
         let flag = api.constants.iter().find(|c| c.name == "FLAG_TEST").unwrap();
         assert_eq!(flag.value, "FLAG_TEST");
         assert!(api.functions.iter().any(|f| f.name == "IsReady"));
+    }
+}
+
+#[cfg(test)]
+mod cpp_doc_comment_tests {
+    use super::*;
+
+    #[test]
+    fn reads_plain_doxygen_comment_above_function_definition() {
+        let src = r#"
+/*
+Штука что-то делает.
+
+@see MyClazz
+*/
+void m(int& m) {}
+
+void register_api(sol::state& lua) {
+    lua.set_function("m", &m);
+}
+"#;
+        let api = parse_source(src).unwrap();
+        let f = api.functions.iter().find(|f| f.name == "m").unwrap();
+        assert_eq!(f.doc, "Штука что-то делает.");
+        assert_eq!(f.see, vec!["MyClazz"]);
+        assert_eq!(f.params[0].name, "m");
+        assert_eq!(f.params[0].ty, "int");
+        assert_eq!(f.result, "void");
     }
 }

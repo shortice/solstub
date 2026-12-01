@@ -163,7 +163,7 @@ mod tests {
         assert!(recipe.contains("new_usertype"));
         let guide = std::fs::read_to_string(dir.join("guide.html")).unwrap();
         assert!(guide.contains("One feature at a time"));
-        assert!(guide.contains("10. Macros and assignment style"));
+        assert!(guide.contains("11. Macros and assignment style"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

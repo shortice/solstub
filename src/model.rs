@@ -17,6 +17,7 @@ pub struct Function {
     pub result: String,
     pub doc: String,
     pub method: bool,
+    pub see: Vec<String>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]

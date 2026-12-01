@@ -29,6 +29,13 @@ fn doc_lines(doc: &str) -> Vec<String> {
         .collect()
 }
 
+fn annotation_lines(doc: &str) -> Vec<String> {
+    doc.lines()
+        .map(|line| line.trim().to_owned())
+        .filter(|line| line.starts_with('@') && !line.starts_with("@param "))
+        .collect()
+}
+
 fn params(f: &Function, self_type: Option<&str>) -> Vec<String> {
     let mut out = Vec::new();
     if let Some(ty) = self_type {
@@ -83,6 +90,19 @@ fn emit_functions(out: &mut String, functions: &[Function], prefix: &str,
             }
         }
         for line in docs { out.push_str(&line); out.push('\n'); }
+        let mut annotations = Vec::new();
+        for f in &variants {
+            for line in annotation_lines(&f.doc) {
+                if !annotations.contains(&line) { annotations.push(line); }
+            }
+        }
+        for f in &variants {
+            for line in &f.see {
+                let annotation = format!("@see {}", line);
+                if !annotations.contains(&annotation) { annotations.push(annotation); }
+            }
+        }
+        for line in annotations { out.push_str(&format!("--- {}\n", line)); }
         let canonical = variants.last().copied().unwrap();
         for f in variants.iter().take(variants.len().saturating_sub(1)) {
             out.push_str(&format!("---@overload {}\n", fun_type(f, self_type)));
@@ -203,8 +223,10 @@ mod tests {
             module: "demo".into(),
             functions: vec![
                 Function { name: "greet".into(), params: vec![p("name", "std::string")],
+                    see: vec![],
                     result: "std::string".into(), doc: "Say hello.\n\nSecond line.".into(), method: false },
                 Function { name: "maybe".into(),
+                    see: vec![],
                     params: vec![Param { name: "x".into(), ty: "int".into(), optional: true }],
                     result: "std::optional<bool>".into(), doc: String::new(), method: false },
             ],
@@ -214,6 +236,7 @@ mod tests {
                 fields: vec![Field { name: "value".into(), ty: "int".into(), read_only: true,
                     is_static: false, doc: "Current value".into() }],
                 methods: vec![Function { name: "add".into(), params: vec![p("n", "int")],
+                    see: vec![],
                     result: "void".into(), doc: "Add n".into(), method: true }],
                 constructors: vec![], has_constructor: false,
             }],
@@ -239,6 +262,7 @@ mod tests {
     fn overloads_are_annotations() {
         let mut api = sample();
         api.functions.push(Function { name: "greet".into(), params: vec![],
+            see: vec![],
             result: "std::string".into(), doc: "No args".into(), method: false });
         let out = generate(&api, &GenOptions::default());
         assert!(out.contains("---@overload fun(): string") || out.contains("---@overload fun(name: string): string"));
@@ -289,6 +313,7 @@ mod adversarial_tests {
                 name: "weird name-with-dashes".into(),
                 params: vec![p("1bad", "std::vector<std::optional<int>>", false)],
                 result: "void".into(), doc: "line \"quoted\"\n[[long]]".into(), method: false,
+            see: vec![],
             }],
             types: vec![TypeDef {
                 name: " Evil Type".into(), bases: vec![], call_operators: vec![], doc: "type".into(),
@@ -296,6 +321,7 @@ mod adversarial_tests {
                     is_static: false, doc: String::new() }],
                 methods: vec![Function { name: "bad.method".into(),
                     params: vec![p("a", "any", false)], result: "std::optional<bool>".into(),
+                    see: vec![],
                     doc: String::new(), method: true }],
                 constructors: vec![], has_constructor: false,
             }],
@@ -318,10 +344,13 @@ mod adversarial_tests {
             module: "   ".into(),
             functions: vec![
                 Function { name: "bad_doc".into(), params: vec![], result: "".into(),
+                    see: vec![],
                     doc: "---@meta fake\nfunction evil() end".into(), method: false },
                 Function { name: "dup".into(), params: vec![p("a", "int", false)],
+                    see: vec![],
                     result: "void".into(), doc: String::new(), method: false },
                 Function { name: "dup".into(), params: vec![p("b", "std::string", false)],
+                    see: vec![],
                     result: "void".into(), doc: String::new(), method: false },
             ],
             types: vec![], constants: vec![],
