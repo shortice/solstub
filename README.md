@@ -286,3 +286,18 @@ The parser now also handles:
 
 An infinite loop in `quoted_after` on unquoted tokens was also fixed.
 
+
+### sol::property
+
+Both mutable and read-only properties are recognized:
+
+```cpp
+lua.new_usertype<Player>("Player",
+  "hp", sol::property(&Player::get_hp, &Player::set_hp),
+  "level", sol::property(&Player::get_level),
+  "id", sol::readonly_property(&Player::get_id));
+```
+
+The first form emits a normal field; the latter two emit
+`<!-- readonly -->` annotations. The field type comes from the getter.
+

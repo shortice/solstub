@@ -540,6 +540,21 @@ pub fn parse_source(source: &str) -> Result<Api> {
                 j += 1;
             }
             let arg_text = block.split_once("set_function(").map(|(_, r)| r).unwrap_or("");
+            let owner = trimmed.split("set_function(").next().unwrap_or("").trim();
+            let owner_base = owner.trim_end_matches('.').rsplit('.').next().unwrap_or(owner).trim();
+            if owner.contains('.') && owner_base != "lua" && owner_base != "state" && owner_base != "sol" {
+                let mut meta = pending.take_fun(&name);
+                if let Some(sig) = crate::cpp_signature::lambda_signature(arg_text)
+                    .or_else(|| crate::cpp_signature::free_function(source, &name))
+                    .or_else(|| ast.functions.get(&name).cloned()) {
+                    apply_fun_signature(&mut meta, &sig);
+                }
+                let table_name = format!("{}.{}", owner.trim_end_matches('.'), name);
+                table_functions.push((table_name.clone(), String::new()));
+                fun_meta.insert(table_name, meta);
+                pending = PendingComments::default();
+                continue;
+            }
             let mut sigs = crate::cpp_signature::lambda_signatures(arg_text);
             if sigs.is_empty() {
                 for fname in crate::cpp_signature::overload_function_names(arg_text) {
@@ -737,6 +752,31 @@ pub fn parse_source(source: &str) -> Result<Api> {
                             .or_else(|| ast.class_member(&lookup_type, m)
                                 .map(|s| (s.result, !s.params.is_empty(), s.params)))
                     });
+                    if arg.contains("sol::property") || arg.contains("sol::readonly_property") {
+                        let readonly = arg.contains("sol::readonly_property");
+                        let marker = if readonly { "sol::readonly_property" } else { "sol::property" };
+                        let prop_args = arg.split(marker).nth(1).unwrap_or("");
+                        let member_names: Vec<String> = prop_args.split("::").skip(1)
+                            .map(|part| part.split(',').next().unwrap_or("")
+                                .trim_matches(|c: char| !(c.is_alphanumeric() || c == '_'))
+                                .to_owned())
+                            .filter(|m| !m.is_empty())
+                            .collect();
+                        let getter = member_names.first().cloned().unwrap_or_default();
+                        let ty = crate::cpp_signature::class_member(source, &lookup_type, &getter)
+                            .or_else(|| ast.class_member(&lookup_type, &getter)
+                                .map(|s| (s.result, !s.params.is_empty(), s.params)))
+                            .map(|(t, _, _)| t)
+                            .unwrap_or_else(|| "any".to_owned());
+                        type_def.fields.push(Field {
+                            name: key.clone(),
+                            ty: subst(ast.resolve_alias(&ty)),
+                            doc: member_meta.remove(&key).unwrap_or_default().join("\n"),
+                            read_only: readonly || member_names.len() < 2,
+                            is_static: false,
+                        });
+                        continue;
+                    }
                     let lambda_sig = if arg.trim_start().starts_with('[') || arg.contains("[](") {
                         crate::cpp_signature::lambda_signature(arg)
                     } else { None };
@@ -1274,5 +1314,25 @@ mod registration_variants_tests {
         assert_eq!(reset.params.len(), 0);
         let over: Vec<_> = api.functions.iter().filter(|f| f.name == "pick").collect();
         assert_eq!(over.len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod property_tests {
+    use super::*;
+
+    #[test]
+    fn property_readonly_and_mutable() {
+        let src = include_str!("../examples/ts_probe/properties.cpp");
+        let api = parse_source(src).unwrap();
+        let p = &api.types[0];
+        let hp = p.fields.iter().find(|f| f.name == "hp").unwrap();
+        assert_eq!(hp.ty, "int");
+        assert!(!hp.read_only);
+        let level = p.fields.iter().find(|f| f.name == "level").unwrap();
+        assert_eq!(level.ty, "int");
+        assert!(level.read_only);
+        let id = p.fields.iter().find(|f| f.name == "id").unwrap();
+        assert!(id.read_only);
     }
 }
