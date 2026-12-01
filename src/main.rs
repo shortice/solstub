@@ -75,9 +75,6 @@ enum Command {
         /// Output directory.
         #[arg(default_value = "site")]
         out: PathBuf,
-        /// Also run `cargo doc` into the `out/rustdoc` directory.
-        #[arg(long)]
-        rustdoc: bool,
     },
 }
 
@@ -116,9 +113,8 @@ fn main() -> Result<()> {
                 .with_context(|| format!("parsing inputs: {:?}", input))?;
             print_summary(&api, "");
         }
-        Command::Docs { out, rustdoc } => {
+        Command::Docs { out } => {
             site::build(&out)?;
-            if rustdoc { site::build_rustdoc(&out)?; }
             println!("wrote documentation site to {}", out.display());
         }
     }

@@ -9,16 +9,16 @@ pub const TAGLINE: &str =
 
 /// Quick-start snippet shown on the landing page.
 pub const QUICKSTART: &str = r#"
-# Generate from sol2 C++ registration code
+# One C++ registration file -> one LuaLS stub file
 solstub from-cpp src/host.cpp api.lua --module my_game --include-dir include
 
-# Check sources without writing anything
+# Check the same sources without writing a file
 solstub check-cpp src/host.cpp --include-dir include
 "#;
 
 /// Supported sol2 registration forms.
 pub const FEATURES: &[(&str, &str)] = &[
-        ("Plain C++ source mode", "`from-cpp` reads ordinary sol2 registration calls without runtime instrumentation."),
+    ("Plain C++ source mode", "`from-cpp` reads ordinary sol2 registration calls without runtime instrumentation."),
     ("Usertypes", "new_usertype<T>(), fields, methods, static functions, constructors and bases."),
     ("Assignment style", "t[\"key\"] = &T::member, t.set(...), sol::readonly, sol::property and t[sol::base_classes] = sol::bases<...>()."),
     ("Overloads", "sol::overload(...), sol::constructors<...>() and repeated registrations are emitted as LuaLS overloads."),
@@ -26,12 +26,12 @@ pub const FEATURES: &[(&str, &str)] = &[
     ("Properties", "Mutable sol::property and read-only sol::property/readonly_property annotated with <!-- readonly -->."),
     ("Inheritance", "sol::base_classes + sol::bases<...>() in inline and assignment forms."),
     ("Call constructors", "sol::call_constructor with sol::factories(...) emits ---@operator call(...) annotations."),
-    ("Macros", "Simple one-parameter registration macros such as #define ADD_ENUM(x) lua[#x] = x are expanded."),
+    ("Macros", "Simple one-parameter object-like macros such as #define ADD_ENUM(x) lua[#x] = x are expanded."),
     ("Types", "Aliases, namespaces, templates, nested tables, std::optional, std::vector, std::map and custom types."),
     ("Docs in comments", "/// @param, /// @return, /// @type and /// @readonly override or enrich inferred signatures."),
     ("Includes", "Quoted #include files, -I include dirs and compile_commands.json are followed."),
     ("Deduplication", "Repeated functions, types and constants are merged across files."),
-    ("Validation", "from-cpp, check-cpp and docs subcommands with --dry-run, --stdout and --verbose."),
+    ("Validation", "from-cpp and check-cpp with --dry-run, --stdout and --verbose."),
 ];
 
 /// Known limitations, stated explicitly to avoid surprises.
@@ -48,7 +48,7 @@ pub const LIMITATIONS: &[(&str, &str)] = &[
 pub const COMMANDS: &[(&str, &str)] = &[
     ("solstub from-cpp INPUT.cpp OUTPUT.lua", "Generate stubs from sol2 C++ registrations."),
     ("solstub check-cpp INPUT.cpp", "Validate C++ sources and print counts."),
-    ("solstub docs [OUT] [--rustdoc]", "Build this documentation site; --rustdoc also runs cargo doc."),
+    ("solstub docs [OUT]", "Build this documentation site."),
 ];
 
 /// Type mapping examples.
@@ -66,5 +66,76 @@ pub const TYPE_MAP: &[(&str, &str)] = &[
 /// Build instructions embedded in the docs site.
 pub const BUILD: &str = r#"
 cargo test --all-targets
-cargo run -- docs site --rustdoc
+cargo run -- docs site
 "#;
+
+/// The C++ side of the walkthrough.
+pub const TUTORIAL_CPP: &str = r#"#include <sol/sol.hpp>
+#include <string>
+
+/// Greets a person.
+/// @param name std::string
+/// @return std::string
+state.set_function("greet", [](std::string name) {
+    return "Hello " + name;
+});
+
+/// A counter.
+state.new_usertype<Counter>("Counter",
+    /// @type int
+    /// @readonly
+    "value", &Counter::value,
+    /// @param n int
+    "add", &Counter::add);
+
+state["MAX"] = 42;
+"#;
+
+/// The Lua stub produced from `TUTORIAL_CPP`.
+pub const TUTORIAL_LUA: &str = r#"---@meta demo
+--- Generated from the sol2 registrations of the C++ host.
+
+---@class Counter
+---@field value integer <!-- readonly -->
+Counter = {}
+
+---@return any
+function Counter.add(self: Counter, n: integer) end
+
+--- Greets a person.
+---@return string
+function greet(name: string) end
+
+---@type integer
+MAX = 42
+"#;
+
+/// Explanation of the C++ -> Lua transformation.
+pub const TUTORIAL_NOTES: &[(&str, &str)] = &[
+    ("set_function(\"greet\", lambda)", "becomes `function greet(name: string): string end`; the `/// @return` tag supplies the return type."),
+    ("new_usertype<Counter>", "becomes `---@class Counter` with a `Counter = {}` value."),
+    ("\"value\", &Counter::value", "becomes `---@field value integer <!-- readonly -->` because `/// @readonly` is present."),
+    ("\"add\", &Counter::add", "becomes `Counter.add(self: Counter, n: integer)`; the member function gets an explicit `self`."),
+    ("state[\"MAX\"] = 42", "becomes `---@type integer MAX = 42`."),
+];
+
+/// `compile_commands.json` guide.
+pub const COMPILE_COMMANDS: &str = r#"
+# CMake can write the compilation database for you
+cmake -S . -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+
+# Point solstub at the entry point; quoted #include files are followed
+solstub from-cpp src/host.cpp api.lua --module my_game
+
+# Inspect what solstub discovered
+solstub check-cpp src/host.cpp --verbose
+"#;
+
+/// Explanation of the `compile_commands.json` flow.
+pub const COMPILE_NOTES: &[(&str, &str)] = &[
+    ("Where it looks", "`compile_commands.json` next to the input file and in a `build/` directory."),
+    ("What it reads", "`-I` include directories from the compilation database."),
+    ("What it follows", "Quoted `#include` directives from all discovered sources."),
+    ("Manual override", "`--include-dir DIR` adds include paths even without a compilation database."),
+    ("Exclusions", "`--exclude PATTERN` skips files by path substring; repeat it as needed."),
+];
