@@ -4,6 +4,8 @@ mod ts_ast;
 mod generate;
 mod model;
 mod types;
+pub mod docs;
+pub mod site;
 
 use std::path::PathBuf;
 
@@ -85,6 +87,15 @@ enum Command {
     Check {
         input: PathBuf,
     },
+    /// Build the documentation site into a directory (default: site).
+    Docs {
+        /// Output directory.
+        #[arg(default_value = "site")]
+        out: PathBuf,
+        /// Also run `cargo doc` into the `out/rustdoc` directory.
+        #[arg(long)]
+        rustdoc: bool,
+    },
 }
 
 fn main() -> Result<()> {
@@ -138,6 +149,11 @@ fn main() -> Result<()> {
             let api = cpp_parse::parse_cpp_files_with(&input, &include_dirs, &excludes)
                 .with_context(|| format!("parsing inputs: {:?}", input))?;
             print_summary(&api, "");
+        }
+        Command::Docs { out, rustdoc } => {
+            site::build(&out)?;
+            if rustdoc { site::build_rustdoc(&out)?; }
+            println!("wrote documentation site to {}", out.display());
         }
         Command::Check { input } => {
             let text = std::fs::read_to_string(&input)

@@ -5,3 +5,4 @@ tests/cpp/*.o
 tests/cpp/smoke
 tests/cpp/inspect
 tests/cpp/vendor/
+site/

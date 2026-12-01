@@ -11,7 +11,7 @@
 //!
 //!   /// @type int
 //!   /// @readonly
-//!   state.new_usertype<Counter>("Counter", "value", &Counter::value);
+//!   state.new_usertype\<Counter\>("Counter", "value", &Counter::value);
 
 use anyhow::{Context, Result};
 use std::collections::BTreeMap;
