@@ -50,6 +50,8 @@ pub struct TypeDef {
     #[serde(default)]
     pub bases: Vec<String>,
     #[serde(default)]
+    pub call_operators: Vec<String>,
+    #[serde(default)]
     pub doc: String,
     #[serde(default)]
     pub fields: Vec<Field>,

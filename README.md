@@ -354,3 +354,27 @@ luaArmor[sol::base_classes]
 These are now recognized too: fields, methods, mutable/readonly properties and
 base classes are attached to the existing type definition.
 
+
+### Macro registration and call constructors
+
+Some hosts hide registrations behind macros:
+
+```cpp
+#define ADD_ENUM(x) lua[#x] = x
+#define ADD_FUNCTION(x) lua.set_function(#x, x)
+
+ADD_ENUM(FLAG_TEST);
+ADD_FUNCTION(IsReady);
+```
+
+Simple registration macros of this form are expanded during parsing.
+`sol::call_constructor` with `sol::factories(...)` produces callable class
+annotations:
+
+```lua
+---@class Rect
+---@operator call(): Rect
+---@operator call(number, number): Rect
+Rect = {}
+```
+

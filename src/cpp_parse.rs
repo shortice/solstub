@@ -482,9 +482,104 @@ fn collect_cpp_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) -
     Ok(())
 }
 
+fn replace_word(text: &str, word: &str, replacement: &str) -> String {
+    if word.is_empty() { return text.to_owned(); }
+    let bytes = text.as_bytes();
+    let wb = word.as_bytes();
+    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut out = String::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if i + wb.len() <= bytes.len() && &bytes[i..i + wb.len()] == wb
+            && (i == 0 || !is_word(bytes[i - 1]))
+            && (i + wb.len() == bytes.len() || !is_word(bytes[i + wb.len()])) {
+            out.push_str(replacement);
+            i += wb.len();
+        } else {
+            out.push(bytes[i] as char);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn balanced_call_body(text: &str, marker: &str) -> Option<String> {
+    let start = text.find(marker)? + marker.len();
+    let open = text[start..].find('(')? + start;
+    let mut depth = 0i32;
+    let bytes = text.as_bytes();
+    let mut i = open;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 { return Some(text[open + 1..i].to_owned()); }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Expand simple object-like function macros used by C++ hosts to register
+/// Lua API, e.g. `#define ADD_ENUM(x) lua[#x] = x` followed by `ADD_ENUM(FOO)`.
+fn expand_registration_macros(source: &str) -> String {
+    let raw: Vec<&str> = source.lines().collect();
+    let mut defs: std::collections::HashMap<String, (String, String)> =
+        std::collections::HashMap::new();
+    let mut i = 0;
+    while i < raw.len() {
+        let t = raw[i].trim_start();
+        if let Some(rest) = t.strip_prefix("#define ") {
+            let rest = rest.trim();
+            if let Some(pos) = rest.find('(') {
+                if pos > 0 && rest[pos + 1..].starts_with(|c: char| c.is_alphabetic() || c == '_')
+                    && rest.as_bytes().get(pos + 1..).is_some_and(|_| rest.contains(')')) {
+                    let name = rest[..pos].trim().to_owned();
+                    let param = rest[pos + 1..].split(')').next().unwrap_or("").trim().to_owned();
+                    let mut body = rest.split_once(')').map(|(_, b)| b.trim().to_owned()).unwrap_or_default();
+                    let mut j = i + 1;
+                    while body.ends_with('\\') && j < raw.len() {
+                        body.pop();
+                        body.push(' ');
+                        body.push_str(raw[j].trim());
+                        j += 1;
+                    }
+                    defs.insert(name, (param, body));
+                }
+            }
+        }
+        i += 1;
+    }
+    raw.into_iter().map(|line| {
+        let mut out = line.to_owned();
+        for (name, (param, body)) in &defs {
+            let prefix = format!("{}(", name);
+            let mut search = 0;
+            while let Some(pos) = out[search..].find(&prefix) {
+                let start = search + pos;
+                let arg_start = start + prefix.len();
+                let Some(arg_end) = out[arg_start..].find(')') else { break; };
+                let arg = out[arg_start..arg_start + arg_end].trim().to_owned();
+                let mut expanded = body.clone();
+                let placeholder = "\u{1}";
+                expanded = expanded.replace(&format!("#{}", param), placeholder);
+                expanded = replace_word(&expanded, param, &arg);
+                expanded = expanded.replace(placeholder, &format!("\"{}\"", arg));
+                out.replace_range(start..arg_start + arg_end + 1, &expanded);
+                search = start + expanded.len();
+            }
+        }
+        out
+    }).collect::<Vec<_>>().join("\n")
+}
+
 pub fn parse_source(source: &str) -> Result<Api> {
-    let lines = code_lines(source);
-    let ast = crate::ts_ast::AstDb::parse(source);
+    let expanded = expand_registration_macros(source);
+    let lines = code_lines(&expanded);
+    let ast = crate::ts_ast::AstDb::parse(&expanded);
     let mut api = Api { module: source_module(path_stub()), ..Api::default() };
     let mut pending = PendingComments::default();
     let mut current_type: Option<String> = None;
@@ -742,6 +837,14 @@ pub fn parse_source(source: &str) -> Result<Api> {
             }
             member_comments.clear();
             let args_text = block.split_once('(').map(|(_, s)| s).unwrap_or("");
+            if let Some(factories) = balanced_call_body(&block, "sol::factories") {
+                for sig in crate::cpp_signature::lambda_signatures(&factories) {
+                    let params = sig.params.iter().map(|(_, t)| crate::types::map_cpp(t).render())
+                        .collect::<Vec<_>>().join(", ");
+                    type_def.call_operators.push(format!("call({}): {}", params,
+                        crate::types::safe_annotation_name(&name)));
+                }
+            }
             if let Some(pos) = block.find("sol::bases<") {
                 let after = &block[pos + "sol::bases<".len()..];
                 if let Some(end) = after.find('>') {
@@ -1066,6 +1169,28 @@ pub fn parse_source(source: &str) -> Result<Api> {
                 continue;
             }
         }
+        // lua["name"] = value; — constant registration (including macro-expanded enums).
+        if let Some(eq) = trimmed.find('=') {
+            let left = trimmed[..eq].trim();
+            let value = trimmed[eq + 1..].trim().trim_end_matches(';').trim();
+            if left.contains("[\"") && bracket_keys(left).len() == 1 {
+                if let Some(name) = quoted_after(left, "[") {
+                    if value.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+                        && !value.is_empty() && !value.contains("sol::") {
+                        let meta = pending.take_field(&name, &crate::cpp_signature::infer_type(value));
+                        constants.push(Constant {
+                            name: name.clone(),
+                            ty: meta.ty,
+                            value: crate::cpp_signature::constant_value(value),
+                            doc: meta.doc,
+                        });
+                        fun_meta.entry(name).or_default();
+                        pending = PendingComments::default();
+                        continue;
+                    }
+                }
+            }
+        }
         // lua.set("name", value) — constant registration.
         if let Some(name) = quoted_after(trimmed, ".set(") {
             let value = trimmed.split_once(".set(").and_then(|(_, r)| r.rsplit_once(','))
@@ -1188,6 +1313,9 @@ fn dedupe_api(api: &mut Api) {
         entry.has_constructor |= t.has_constructor;
         for b in t.bases {
             if !entry.bases.contains(&b) { entry.bases.push(b); }
+        }
+        for op in t.call_operators {
+            if !entry.call_operators.contains(&op) { entry.call_operators.push(op); }
         }
         for c in t.constructors {
             if !entry.constructors.contains(&c) { entry.constructors.push(c); }
@@ -1547,5 +1675,22 @@ mod assignment_style_tests {
         assert_eq!(shoot.params[0].ty, "player");
         let armor = api.types.iter().find(|t| t.name == "armor").unwrap();
         assert_eq!(armor.bases, vec!["BaseObject".to_owned()]);
+    }
+}
+
+#[cfg(test)]
+mod macro_registration_tests {
+    use super::*;
+
+    #[test]
+    fn registration_macros_and_call_constructor() {
+        let src = include_str!("../examples/ts_probe/macro_registration.cpp");
+        let api = parse_source(src).unwrap();
+        let rect = api.types.iter().find(|t| t.name == "Rect").unwrap();
+        assert_eq!(rect.call_operators,
+            vec!["call(): Rect".to_owned(), "call(number, number): Rect".to_owned()]);
+        let flag = api.constants.iter().find(|c| c.name == "FLAG_TEST").unwrap();
+        assert_eq!(flag.value, "FLAG_TEST");
+        assert!(api.functions.iter().any(|f| f.name == "IsReady"));
     }
 }
