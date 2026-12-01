@@ -60,10 +60,12 @@ fn collect(node: Node, src: &[u8], db: &mut AstDb) {
             let mut cur = node.walk();
             let children: Vec<_> = node.children(&mut cur).collect();
             if children.first().map(|n| n.kind()) == Some("typedef") {
-                if let (Some(ty), Some(name)) = (
-                    children.iter().find(|n| is_type_node(n.kind())),
-                    children.iter().find(|n| n.kind() == "type_identifier"),
-                ) {
+                let name_node = children.iter().find(|n| n.kind() == "type_identifier");
+                let ty_node = children.iter().find(|n| {
+                    is_type_node(n.kind())
+                        && name_node.is_some_and(|nn| std::ptr::eq(*n, nn)) == false
+                });
+                if let (Some(ty), Some(name)) = (ty_node, name_node) {
                     db.aliases.insert(text(*name, src), text(*ty, src));
                 }
             }
@@ -116,7 +118,7 @@ fn collect(node: Node, src: &[u8], db: &mut AstDb) {
 
 fn is_type_node(kind: &str) -> bool {
     matches!(kind,
-        "primitive_type" | "type_identifier" | "qualified_identifier"
+        "primitive_type" | "sized_type_specifier" | "type_identifier" | "qualified_identifier"
         | "type_descriptor" | "template_type" | "template_instantiation_type")
 }
 

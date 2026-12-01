@@ -652,10 +652,11 @@ pub fn parse_source(source: &str) -> Result<Api> {
                             t.replace("<T>", &template_arg.clone().map(|a| format!("<{}>", a)).unwrap_or_else(|| "<T>".into()))
                         }
                     };
-                    let member_hint = arg.split_once("::").map(|(_, m)| m.trim());
+                    let member_hint = arg.rsplit_once("::").map(|(_, m)| m.trim());
+                    let lookup_type = cpp_type.rsplit("::").next().unwrap_or(&cpp_type).to_owned();
                     let inferred = member_hint.and_then(|m| {
-                        crate::cpp_signature::class_member(source, &cpp_type, m)
-                            .or_else(|| ast.class_member(&cpp_type, m)
+                        crate::cpp_signature::class_member(source, &lookup_type, m)
+                            .or_else(|| ast.class_member(&lookup_type, m)
                                 .map(|s| (s.result, !s.params.is_empty(), s.params)))
                     });
                     let is_static = inferred.as_ref()
@@ -701,10 +702,10 @@ pub fn parse_source(source: &str) -> Result<Api> {
                             });
                         }
                     } else {
-                        let inferred_ty = arg.split_once("::").map(|(_, m)| m.trim())
+                        let inferred_ty = arg.rsplit_once("::").map(|(_, m)| m.trim())
                             .and_then(|m| {
-                                crate::cpp_signature::class_member(source, &cpp_type, m)
-                                    .or_else(|| ast.class_member(&cpp_type, m).map(|s| (s.result, !s.params.is_empty(), s.params)))
+                                crate::cpp_signature::class_member(source, &lookup_type, m)
+                                    .or_else(|| ast.class_member(&lookup_type, m).map(|s| (s.result, !s.params.is_empty(), s.params)))
                                     .map(|(t, _, _)| subst(ast.resolve_alias(&t)))
                             })
                             .unwrap_or_else(|| "any".into());
@@ -728,6 +729,44 @@ pub fn parse_source(source: &str) -> Result<Api> {
             api.types.push(type_def);
             pending = PendingComments::default();
             continue;
+        }
+        // lua["name"] = sol::overload(...) / lambda — function registration.
+        if let Some(eq) = trimmed.find('=') {
+            let left = trimmed[..eq].trim();
+            let right = trimmed[eq + 1..].trim();
+            if left.contains("[\"") && (right.contains("sol::overload") || right.contains('[')) {
+                let keys = bracket_keys(left);
+                if let Some(name) = keys.first().cloned() {
+                    let mut block = right.to_owned();
+                    let mut j = idx + 1;
+                    while !block_closed(&block) && j < lines.len() {
+                        block.push(' ');
+                        block.push_str(lines[j].trim());
+                        j += 1;
+                    }
+                    let mut doc_backup = pending.clone();
+                    let mut meta = pending.take_fun(&name);
+                    let sigs = crate::cpp_signature::lambda_signatures(&block);
+                    if let Some(first) = sigs.first() {
+                        apply_fun_signature(&mut meta, first);
+                        for extra in sigs.iter().skip(1) {
+                            let mut em = doc_backup.take_fun(&name);
+                            apply_fun_signature(&mut em, extra);
+                            explicit_overloads.push(Function {
+                                name: name.clone(), params: em.params,
+                                result: em.result, doc: em.doc, method: false,
+                            });
+                        }
+                    }
+                    fun_meta.insert(name.clone(), meta);
+                    api.functions.push(Function {
+                        name, params: Vec::new(), result: "any".into(),
+                        doc: String::new(), method: false,
+                    });
+                    pending = PendingComments::default();
+                    continue;
+                }
+            }
         }
         // table["X"] = value; table may be `state`, `lua`, or a nested sol table.
         if let Some(eq) = trimmed.find('=') {
@@ -789,7 +828,19 @@ pub fn parse_source(source: &str) -> Result<Api> {
             f.doc = meta.doc.clone();
         }
     }
-    api.functions.extend(explicit_overloads);
+    let mut extras_by_name: std::collections::BTreeMap<String, Vec<Function>> =
+        std::collections::BTreeMap::new();
+    for f in explicit_overloads {
+        extras_by_name.entry(f.name.clone()).or_default().push(f);
+    }
+    let mut merged = Vec::new();
+    for f in std::mem::take(&mut api.functions) {
+        if let Some(extras) = extras_by_name.remove(&f.name) {
+            merged.extend(extras);
+        }
+        merged.push(f);
+    }
+    api.functions = merged;
     for (name, _) in table_functions {
         let meta = fun_meta.get(&name).cloned().unwrap_or_default();
         api.functions.push(Function {
@@ -1045,5 +1096,25 @@ mod tree_sitter_integration_tests {
         assert_eq!(api.functions.iter().filter(|f| f.name == "twice").count(), 1);
         assert_eq!(api.types.iter().filter(|t| t.name == "Box").count(), 1);
         assert_eq!(api.types[0].fields[0].ty, "int");
+    }
+}
+
+#[cfg(test)]
+mod namespace_overload_tests {
+    use super::*;
+
+    #[test]
+    fn namespaced_members_aliases_and_assignment_overloads() {
+        let src = include_str!("../examples/ts_probe/namespace.cpp");
+        let api = parse_source(src).unwrap();
+        let item = api.types.iter().find(|t| t.name == "Item").unwrap();
+        assert_eq!(item.fields[0].ty, "unsigned long");
+        assert_eq!(item.fields[1].ty, "std::string");
+        let calc: Vec<_> = api.functions.iter().filter(|f| f.name == "calc").collect();
+        assert_eq!(calc.len(), 2);
+        assert_eq!(calc.last().unwrap().params[0].ty, "int");
+        let calc2: Vec<_> = api.functions.iter().filter(|f| f.name == "calc2").collect();
+        assert_eq!(calc2.len(), 2);
+        assert_eq!(calc2.last().unwrap().params[0].ty, "int");
     }
 }

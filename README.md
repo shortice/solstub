@@ -218,3 +218,29 @@ lua.set_function("over", sol::overload(
 Repeated registrations of the same function/type/constant are de-duplicated,
 including definitions coming from several discovered files.
 
+
+### Namespaces, sized typedefs and assignment overloads
+
+Tree-sitter AST handles namespaced types and qualified member expressions:
+
+```cpp
+namespace core {
+  typedef unsigned long Count;
+  struct Item { Count n; std::string name; };
+}
+
+lua.new_usertype<core::Item>("Item",
+  "n", &core::Item::n,
+  "name", &core::Item::name);
+```
+
+Both `sol::overload(...)` in `set_function` and assignment form are supported:
+
+```cpp
+lua["calc"] = sol::overload(
+  [](int x) { return x; },
+  [](std::string s) { return s; });
+```
+
+The generated stub uses the first signature as canonical and emits the
+remaining ones as `---@overload`.
