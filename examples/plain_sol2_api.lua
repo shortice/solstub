@@ -7,8 +7,10 @@
 --- A counter.
 ---@class Counter
 ---@field value integer <!-- readonly -->
----@field add any
 Counter = {}
+
+---@return any
+function Counter.add(self: Counter, n: integer) end
 
 --- Greets a person.
 ---@return string

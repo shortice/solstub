@@ -1017,9 +1017,26 @@ pub fn parse_source(source: &str) -> Result<Api> {
                         })
                     }).unwrap_or(false);
                     let is_method = lambda_sig.is_some() || inferred.as_ref().map(|(_, m, _)| *m).unwrap_or_else(|| {
-                        arg.contains("&") && arg.contains("::")
-                            && (arg.contains("(") || arg.contains("function") || arg.contains("lambda")
-                                || arg.contains("+") || arg.contains("[]") || arg.contains("{"))
+                        let member_pointer = arg.contains("&") && arg.contains("::");
+                        if !member_pointer {
+                            return false;
+                        }
+                        if arg.contains("(") || arg.contains("function") || arg.contains("lambda")
+                            || arg.contains("+") || arg.contains("[]") || arg.contains("{")
+                        {
+                            return true;
+                        }
+                        // `&Class::member` without parentheses is ambiguous: it can be a
+                        // data member pointer or a member function pointer, and only the
+                        // class declaration settles it. When the class is absent from the
+                        // parsed source the doc comment is the remaining evidence --
+                        // `@param`/`@return` describe a call, so keep the method instead
+                        // of degrading it to an untyped field.
+                        member_meta.get(&key).is_some_and(|lines| {
+                            lines.iter().any(|line| {
+                                line.contains("@param") || line.contains("@return")
+                            })
+                        })
                     });
                     if is_method {
                         let mut fm = if let Some(comments) = member_meta.remove(&key) {
@@ -1790,5 +1807,54 @@ void register_api(sol::state& lua) {
         assert_eq!(f.params[0].name, "m");
         assert_eq!(f.params[0].ty, "int");
         assert_eq!(f.result, "void");
+    }
+}
+
+#[cfg(test)]
+mod undeclared_class_member_tests {
+    use super::*;
+
+    /// `&Counter::add` is ambiguous without the class declaration: a data
+    /// member pointer or a member function pointer. The `@param` comment is
+    /// the only remaining evidence, and it must keep the method instead of
+    /// degrading it to an untyped field.
+    #[test]
+    fn doc_comment_keeps_undeclared_member_function() {
+        let src = r#"
+        state.new_usertype<Counter>("Counter",
+            "value", &Counter::value,
+            /// @param n int
+            "add", &Counter::add);
+        "#;
+        let api = parse_source(src).unwrap();
+        let counter = &api.types[0];
+        assert!(
+            counter.fields.iter().all(|f| f.name != "add"),
+            "`add` must not become a field: {:?}",
+            counter.fields.iter().map(|f| &f.name).collect::<Vec<_>>()
+        );
+        let add = counter
+            .methods
+            .iter()
+            .find(|m| m.name == "add")
+            .expect("`add` should stay a method");
+        assert!(add.method, "method flag must be set");
+        assert_eq!(add.params.len(), 1, "params: {:?}", add.params);
+        assert_eq!(add.params[0].name, "n");
+        assert_eq!(add.params[0].ty, "int");
+    }
+
+    /// A data member pointer without a call-shaped doc comment stays a field.
+    #[test]
+    fn bare_member_pointer_stays_a_field() {
+        let src = r#"
+        state.new_usertype<Counter>("Counter",
+            "value", &Counter::value);
+        "#;
+        let api = parse_source(src).unwrap();
+        let counter = &api.types[0];
+        assert!(counter.methods.is_empty(), "methods: {:?}", counter.methods.len());
+        assert_eq!(counter.fields.len(), 1);
+        assert_eq!(counter.fields[0].name, "value");
     }
 }

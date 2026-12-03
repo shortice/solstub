@@ -63,6 +63,7 @@ pub const LIMITATIONS: &[(&str, &str)] = &[
     ("Unknown types", "Types outside the mapping pass through as LuaLS names."),
     ("Variadics", "Variadic functions become a generic arg unless metadata is supplied."),
     ("Emission values", "Class tables/constants are emitted by default; use --types-only for declarations only."),
+    ("Undeclared member pointers", "Without the class declaration `&Class::member` cannot be told apart from a data member; add a `@param` comment to keep it a method."),
 ];
 
 /// Build instructions embedded in the docs site.
