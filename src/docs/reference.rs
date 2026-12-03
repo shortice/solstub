@@ -14,6 +14,8 @@ pub const FEATURES: &[(&str, &str)] = &[
     ("Types", "Built-ins, aliases, namespaces, templates, std::optional/vector/map, custom types."),
     ("Doc tags", "/// @param, /// @return, /// @type, /// @readonly."),
     ("Includes", "Quoted #include, --include-dir, compile_commands.json."),
+    ("Config file", "solstub.yaml selects files by glob or regex and supplies output, module and options."),
+    ("Provenance", "Every stub lists its source files as project-relative paths."),
     ("Macros", "Simple object-like registration macros."),
     ("Deduplication", "Repeated registrations are merged across all files."),
     ("Output modes", "Write file, --dry-run counts, --stdout generated stub."),
@@ -21,15 +23,19 @@ pub const FEATURES: &[(&str, &str)] = &[
 
 /// Full CLI reference including all flags.
 pub const CLI_OPTIONS: &[(&str, &str)] = &[
-    ("solstub from-cpp INPUT... OUTPUT.lua", "Generate LuaLS stubs from C++ sources, directories or include-resolved entry points."),
+    ("solstub from-cpp PROJECT", "Generate stubs from a project directory holding solstub.yaml. The path is the only argument needed."),
+    ("solstub from-cpp INPUT... -o OUT.lua", "Generate without a config: name the inputs and the output file explicitly."),
+    ("solstub from-cpp INPUT... OUT.lua", "Historical form. A trailing .lua path is read as the output file."),
+    ("--config FILE", "Use FILE instead of auto-discovering solstub.yaml in a project directory."),
+    ("-o, --output FILE", "Destination .lua file. Defaults to `output:` in the config."),
     ("--module NAME", "Override the ---@meta NAME module name."),
     ("--types-only", "Emit declarations only; skip runtime class tables and constant assignments."),
     ("--header-note TEXT", "Replace the generated header note."),
     ("--include-dir DIR", "Add an include search directory. Repeatable, like -I."),
-    ("--exclude PATTERN", "Skip discovered files whose path contains PATTERN. Repeatable."),
-    ("--dry-run", "Parse and print counts instead of writing OUTPUT.lua."),
-    ("--stdout", "Print generated stub to stdout instead of writing OUTPUT.lua."),
-    ("--verbose", "Print discovered sources and include roots."),
+    ("--exclude PATTERN", "Skip files matching PATTERN (glob, re:<regex> or substring). Repeatable."),
+    ("--dry-run", "Parse and print counts instead of writing the output file."),
+    ("--stdout", "Print generated stub to stdout instead of writing a file."),
+    ("--verbose", "Print the config, project root, discovered sources and include roots."),
     ("solstub check-cpp INPUT...", "Parse and validate sources; print functions/types/constants counts."),
     ("solstub docs [OUT]", "Build this documentation site into OUT (default: site)."),
 ];

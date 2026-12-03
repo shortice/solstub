@@ -6,11 +6,14 @@ pub const TAGLINE: &str =
 
 /// Quick-start snippet shown on the landing page.
 pub const QUICKSTART: &str = r#"
-# One entry C++ file -> one LuaLS stub file
-solstub from-cpp src/host.cpp api.lua --module my_game --include-dir include
+# With a solstub.yaml the project path is the only argument
+solstub from-cpp .
+
+# Without a config, name the inputs and the output
+solstub from-cpp src/host.cpp -o api.lua --module my_game --include-dir include
 
 # Check sources without writing anything
-solstub check-cpp src/host.cpp --include-dir include
+solstub check-cpp .
 "#;
 
 /// The small complete example that opens the guide.

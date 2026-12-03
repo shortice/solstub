@@ -279,13 +279,13 @@ fn code_lines(source: &str) -> Vec<String> {
 pub fn discover_cpp_files_with(
     paths: &[std::path::PathBuf],
     include_dirs: &[std::path::PathBuf],
-    excludes: &[String],
+    filter: &crate::pattern::PathFilter,
 ) -> Result<(Vec<std::path::PathBuf>, Vec<std::path::PathBuf>)> {
     let mut files: Vec<std::path::PathBuf> = Vec::new();
     for path in paths {
         if path.is_dir() {
-            collect_cpp_files(path, &mut files)?;
-        } else {
+            collect_cpp_files(path, &mut files, filter)?;
+        } else if filter.allows(path) {
             files.push(path.clone());
         }
     }
@@ -388,40 +388,60 @@ pub fn discover_cpp_files_with(
             }
         }
     }
-    files.retain(|f| {
-        let text = f.to_string_lossy();
-        !excludes.iter().any(|e| text.contains(e))
-    });
-    files.retain(|f| {
-        let text = f.to_string_lossy();
-        !excludes.iter().any(|e| text.contains(e))
-    });
+    // `exclude` also drops files that were pulled in through `#include`.
+    files.retain(|f| filter.allows_transitive(f));
     files.sort();
     files.dedup();
-    Ok((files, roots))
+    // The same header is reachable as `include/x.hpp`, `./include/x.hpp` and
+    // through an absolute include root. Collapse those spellings so the
+    // provenance header lists each file once.
+    let mut unique: Vec<std::path::PathBuf> = Vec::with_capacity(files.len());
+    let mut keys = std::collections::BTreeSet::new();
+    for file in files {
+        let key = std::fs::canonicalize(&file).unwrap_or_else(|_| file.clone());
+        if keys.insert(key) {
+            unique.push(file);
+        }
+    }
+    // Include roots are reported verbatim; drop repeats and keep the order.
+    let mut seen_roots = std::collections::BTreeSet::new();
+    roots.retain(|root| seen_roots.insert(root.clone()));
+    Ok((unique, roots))
 }
 
 /// Parse one or more C++ files (or directories) with extra CLI options.
 pub fn parse_cpp_files_with(
     paths: &[std::path::PathBuf],
     include_dirs: &[std::path::PathBuf],
-    excludes: &[String],
+    filter: &crate::pattern::PathFilter,
 ) -> Result<Api> {
-    let (files, _) = discover_cpp_files_with(paths, include_dirs, excludes)?;
+    parse_cpp_files_detailed(paths, include_dirs, filter).map(|(api, _)| api)
+}
+
+/// Parse the inputs and also report which files were actually read.
+///
+/// The file list feeds the provenance header of the generated stub, so it is
+/// returned in the same order the parser consumed it.
+pub fn parse_cpp_files_detailed(
+    paths: &[std::path::PathBuf],
+    include_dirs: &[std::path::PathBuf],
+    filter: &crate::pattern::PathFilter,
+) -> Result<(Api, Vec<std::path::PathBuf>)> {
+    let (files, _) = discover_cpp_files_with(paths, include_dirs, filter)?;
     let mut combined = String::new();
-    for file in files {
-        let text = std::fs::read_to_string(&file)
+    for file in &files {
+        let text = std::fs::read_to_string(file)
             .with_context(|| format!("reading {}", file.display()))?;
         combined.push_str("// --- solstub source boundary ---\n");
         combined.push_str(&text);
         if !combined.ends_with('\n') { combined.push('\n'); }
     }
-    parse_source(&combined)
+    Ok((parse_source(&combined)?, files))
 }
 
 #[allow(dead_code)]
 pub fn parse_cpp_files(paths: &[std::path::PathBuf]) -> Result<Api> {
-    parse_cpp_files_with(paths, &[], &[])
+    parse_cpp_files_with(paths, &[], &crate::pattern::PathFilter::keep_all())
 }
 
 fn search_basename(dir: &std::path::Path, name: &str, out: &mut Vec<std::path::PathBuf>, depth: usize) {
@@ -483,7 +503,11 @@ fn quoted_includes(source: &str) -> Vec<String> {
     out
 }
 
-fn collect_cpp_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) -> Result<()> {
+fn collect_cpp_files(
+    dir: &std::path::Path,
+    out: &mut Vec<std::path::PathBuf>,
+    filter: &crate::pattern::PathFilter,
+) -> Result<()> {
     let exts = ["hpp", "hxx", "hh", "h", "cpp", "cc", "cxx"];
     for entry in std::fs::read_dir(dir)
         .with_context(|| format!("reading directory {}", dir.display()))?
@@ -491,9 +515,12 @@ fn collect_cpp_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) -
         let entry = entry?;
         let path = entry.path();
         if path.is_dir() {
-            collect_cpp_files(&path, out)?;
+            if !filter.skips_dir(&path) {
+                collect_cpp_files(&path, out, filter)?;
+            }
         } else if path.extension().and_then(|e| e.to_str())
             .is_some_and(|e| exts.contains(&e))
+            && filter.allows(&path)
         {
             out.push(path);
         }

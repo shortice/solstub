@@ -1,0 +1,37 @@
+# solstub project configuration.
+#
+# With this file in place the whole command line collapses to the project
+# path:
+#
+#     solstub from-cpp .
+#
+# Every path below is resolved against `project` (default: the directory that
+# holds this file), and every `include` / `exclude` pattern is matched against
+# the path relative to that root, always with `/` separators.
+
+project: .
+
+# Stub written by `solstub from-cpp .`.
+output: gen/project_api.lua
+
+# Value of the `---@meta` annotation.
+module: project_api
+
+# Files to convert. Empty (or absent) means "every discovered C++ file".
+# Patterns accept globs (`**` crosses directories) or `re:<regex>`.
+include:
+  - "src/**/*.cpp"
+
+# Files to skip. Wins over `include`.
+# Use single quotes for regexes: YAML double quotes reject `\.`.
+exclude:
+  - 're:.*_test\.cpp$'
+  - "vendor/**"
+  - "**/generated/**"
+
+# Extra include search roots, relative to `project`.
+include_dirs:
+  - include
+
+# Declarations only, without runtime tables and constant values.
+types_only: false

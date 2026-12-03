@@ -37,7 +37,7 @@ th {{ background:color-mix(in srgb,var(--fg) 5%,var(--bg)) }} .card {{ border:1p
 <header><h1><a href="index.html">solstub</a></h1><div class="muted">{tagline}</div>
 <nav>
 <a href="tutorial.html">Tutorial</a><a href="features.html">Features</a><a href="recipes.html">Recipes</a>
-<a href="cli.html">CLI</a><a href="compile-commands.html">Includes</a><a href="guide.html">Guide</a>
+<a href="cli.html">CLI</a><a href="config.html">Config</a><a href="compile-commands.html">Includes</a><a href="guide.html">Guide</a>
 </nav></header>
 {body}
 </div></body></html>"#, title = esc(title), tagline = esc(docs::TAGLINE), body = body)
@@ -72,6 +72,7 @@ no runtime instrumentation and no manual stub editing.</p>
 <li><a href="tutorial.html">C++ → Lua walkthrough</a> with exact before/after code.</li>
 <li><a href="features.html">All supported capabilities</a> with examples.</li>
 <li><a href="recipes.html">Recipes by use case</a>: functions, usertypes, properties, constructors, enums, constants.</li>
+<li><a href="config.html">solstub.yaml</a> — describe the project once, then run <code>solstub from-cpp .</code></li>
 <li><a href="cli.html">CLI reference</a> with every flag and output mode.</li>
 <li><a href="compile-commands.html">compile_commands.json and include resolution</a>.</li>
 </ul>
@@ -130,6 +131,31 @@ C++ registration has a direct Lua counterpart.</p>
 "#, esc(docs::TUTORIAL_CPP), esc(docs::TUTORIAL_LUA), table(docs::TUTORIAL_NOTES));
     write_page(out, "tutorial.html", "C++ to Lua tutorial", &tutorial)?;
 
+    let config = format!(r#"
+<h2>Why a config file</h2>
+<pre>{intro}</pre>
+<h2>solstub.yaml</h2>
+<pre>{example}</pre>
+<h2>Keys</h2>
+{keys}
+<h2>Patterns</h2>
+<p><code>include</code> and <code>exclude</code> accept globs and regular
+expressions. A pattern is matched against the path relative to the project
+root, always with <code>/</code> separators.</p>
+{patterns}
+<h2>Details that matter</h2>
+{notes}
+<h2>Where the stub came from</h2>
+<pre>{provenance}</pre>
+"#,
+        intro = esc(docs::CONFIG_INTRO),
+        example = esc(docs::CONFIG_EXAMPLE),
+        keys = table(docs::CONFIG_KEYS),
+        patterns = table(docs::CONFIG_PATTERNS),
+        notes = table(docs::CONFIG_NOTES),
+        provenance = esc(docs::PROVENANCE));
+    write_page(out, "config.html", "Configuration", &config)?;
+
     let compile = format!(r#"
 <h2>Include resolution and compile_commands.json</h2>
 <pre>{}</pre>
@@ -155,12 +181,16 @@ mod tests {
         let index = std::fs::read_to_string(dir.join("index.html")).unwrap();
         assert!(index.contains("from-cpp"));
         assert!(!index.contains("Rust API"));
-        for name in ["features.html", "recipes.html", "cli.html", "guide.html", "tutorial.html", "compile-commands.html"] {
+        for name in ["features.html", "recipes.html", "cli.html", "config.html", "guide.html", "tutorial.html", "compile-commands.html"] {
             assert!(dir.join(name).exists(), "missing {}", name);
         }
         let recipe = std::fs::read_to_string(dir.join("recipes.html")).unwrap();
         assert!(recipe.contains("sol::readonly"));
         assert!(recipe.contains("new_usertype"));
+        let config = std::fs::read_to_string(dir.join("config.html")).unwrap();
+        assert!(config.contains("solstub.yaml"));
+        assert!(config.contains("re:"));
+        assert!(config.contains("relative to the project root"));
         let guide = std::fs::read_to_string(dir.join("guide.html")).unwrap();
         assert!(guide.contains("One feature at a time"));
         assert!(guide.contains("11. Macros and assignment style"));
